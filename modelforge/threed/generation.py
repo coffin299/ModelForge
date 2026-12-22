@@ -52,6 +52,8 @@ class ThreeDGenerationManager:
         self.artifacts = ArtifactStore(db)
         self.exporter = MeshExporter(config)
         self._cancel_flags: dict[str, bool] = {}
+        self._active_provider = None
+        self._active_job_id = None
         # 共有されていなければ、この Manager 専用の常駐制御を作る。
         self.residency = residency or ModelResidencyController(
             gpu,
@@ -136,15 +138,18 @@ class ThreeDGenerationManager:
                 required_mb=required_mb,
                 eject_after_use=request.get("eject_after_use"),
             )
-            self.gpu.acquire("threed")
+            owner = None
             eject_event = None
+            self._active_provider = provider
+            self._active_job_id = job_id
             try:
+                owner = self.gpu.acquire("threed")
                 self._update(job_id, status="generating", progress=0.4)
                 output_dir = self._output_dir(job)
                 views = prepared.get("provider_views") or {}
                 # Worker 型は generate 内で別プロセスとしてモデルを載せる。
                 await provider.load_model({"model_id": job.get("model_id")})
-                self.residency.remember("threed", provider)
+                await self.residency.adopt("threed", provider)
                 result = await provider.generate(
                     {
                         "job_id": job_id,
@@ -155,8 +160,13 @@ class ThreeDGenerationManager:
                 )
             finally:
                 # Worker 終了後に常駐記録を外し、次モデル用に VRAM を空ける。
-                eject_event = await self.residency.finish("threed", provider)
-                self.gpu.release("threed")
+                try:
+                    eject_event = await self.residency.finish("threed", provider)
+                finally:
+                    if owner:
+                        self.gpu.release("threed", owner)
+                    self._active_provider = None
+                    self._active_job_id = None
             self._raise_if_cancelled(job_id)
             self._update(job_id, status="validating", progress=0.8)
             artifact_ids = self._register_outputs(job, result, output_dir)
@@ -196,6 +206,18 @@ class ThreeDGenerationManager:
         self._cancel_flags[job_id] = True
         self._update(job_id, status="cancelled", completed=True)
         return self.get_job(job_id)
+
+    async def cancel_active(self, job_id: str) -> dict[str, Any]:
+        """キャンセルフラグを立て、実行中 Provider にも停止を依頼する。"""
+        cancelled = self.cancel(job_id)
+        provider = self._active_provider
+        if provider is not None and self._active_job_id == job_id:
+            try:
+                await provider.cancel(job_id)
+            except Exception:
+                # Worker が途中停止できなくても eject 経路は finally で走る。
+                pass
+        return cancelled
 
     def review(self, job_id: str, action: str) -> dict[str, Any]:
         """自動評価だけで完成扱いにしない。"""
@@ -290,6 +312,16 @@ class ThreeDGenerationManager:
         else:
             raise ThreeDError("Character か views が必要です。")
         provider_id = job["provider_id"]
+        # 破損や同一画像の使い回しは Provider 起動前に止める。
+        inspected = prepared.get("inspected") or {}
+        broken = [name for name, info in inspected.items() if not info.get("ok")]
+        if broken:
+            raise ThreeDError("入力画像が壊れています: " + ", ".join(broken))
+        if prepared.get("duplicates"):
+            raise ThreeDError(
+                "方向間で同一画像が使われています: "
+                + ", ".join(prepared["duplicates"])
+            )
         if provider_id == "stable-fast-3d":
             front = (prepared.get("views") or {}).get("front")
             if not front:
@@ -299,8 +331,18 @@ class ThreeDGenerationManager:
             mapped = self.inputs.hunyuan_views(prepared)
             if "front" not in mapped:
                 raise ThreeDError("Hunyuan3D-2mv には Front 画像が必要です。")
+            if prepared.get("missing"):
+                raise ThreeDError(
+                    "必須ビューが不足しています: " + ", ".join(prepared["missing"])
+                )
             prepared["provider_views"] = mapped
         else:
+            if not prepared.get("ok"):
+                missing = prepared.get("missing") or []
+                raise ThreeDError(
+                    "3D 入力が不足または不正です: "
+                    + (", ".join(missing) if missing else "validation failed")
+                )
             prepared["provider_views"] = {
                 key: item["processed"]
                 for key, item in (prepared.get("views") or {}).items()
@@ -373,11 +415,17 @@ class ThreeDGenerationManager:
                 / "generated"
             )
             existing = sorted(root.glob("v*")) if root.is_dir() else []
-            version = len(existing) + 1
+            numbers = []
+            for item in existing:
+                suffix = item.name[1:]
+                if suffix.isdigit():
+                    numbers.append(int(suffix))
+            version = (max(numbers) if numbers else 0) + 1
             path = root / f"v{version:03d}"
         else:
             path = self.config.storage.generated / "threed" / job["job_id"] / "v001"
-        path.mkdir(parents=True, exist_ok=True)
+        # 既存版を上書きしない。
+        path.mkdir(parents=True, exist_ok=False)
         return path
 
     def _license_metadata(self, model_id: str) -> dict[str, Any]:

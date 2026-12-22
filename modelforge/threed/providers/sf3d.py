@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -98,14 +99,13 @@ class StableFast3DProvider(ThreeDGenerationProvider):
             "model_dir": str(self.model_dir),
             "params": request.get("params") or {},
         }
-        completed = run_worker(
+        completed = await asyncio.to_thread(
+            run_worker,
             python_exe,
             [str(self._worker_script()), "generate"],
-            payload=payload,
-            timeout_seconds=int(request.get("timeout_seconds", 600)),
-            extra_env={
-                "MODELFORGE_SF3D_ROOT": os.environ.get("MODELFORGE_SF3D_ROOT", "")
-            },
+            payload,
+            int(request.get("timeout_seconds", 600)),
+            {"MODELFORGE_SF3D_ROOT": os.environ.get("MODELFORGE_SF3D_ROOT", "")},
         )
         if completed.returncode != 0:
             raise ProviderError(

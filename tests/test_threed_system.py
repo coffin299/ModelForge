@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import unittest
 from pathlib import Path
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
@@ -94,12 +95,19 @@ class ThreeDFlowTests(unittest.TestCase):
         write_solid_png(self.front, 64, 64)
 
     def _views(self) -> dict[str, str]:
-        return {
-            "front": str(self.front),
-            "left": str(self.front),
-            "right": str(self.front),
-            "back": str(self.front),
+        colors = {
+            "front": (220, 40, 40),
+            "left": (40, 220, 40),
+            "right": (40, 40, 220),
+            "back": (220, 220, 40),
         }
+        views = {}
+        for name, color in colors.items():
+            path = self.config.storage.generated / f"td_{name}.png"
+            # 方向ごとに別ハッシュの画像を用意する。
+            write_solid_png(path, 64, 64, color)
+            views[name] = str(path)
+        return views
 
     def test_mock_job_registers_original_artifacts(self) -> None:
         job = asyncio.run(
@@ -152,7 +160,7 @@ class ThreeDFlowTests(unittest.TestCase):
         exporter = MeshExporter(self.config)
         source = self.config.storage.runtime / "export_src.fbx"
         write_cube_fbx(source)
-        output = self.config.storage.runtime / "Character_FBX"
+        output = self.config.storage.runtime / f"Character_FBX_{uuid4().hex[:8]}"
         manifest = exporter.export_package(source, output, "fbx")
         self.assertTrue(Path(manifest["output"]).is_file())
         self.assertEqual(manifest["textures"], [])
@@ -202,10 +210,11 @@ class BlenderIntegrationTests(unittest.TestCase):
         source = config.storage.runtime / "blender_src.glb"
         write_cube_glb(source)
         exporter = MeshExporter(config)
-        output = config.storage.runtime / "blender_fbx_out"
+        output = config.storage.runtime / f"blender_fbx_out_{uuid4().hex[:8]}"
         manifest = exporter.export_package(source, output, "fbx")
         self.assertTrue(Path(manifest["output"]).is_file())
-        self.assertTrue(inspect_mesh(Path(manifest["output"]))["has_mesh"])
+        self.assertTrue(manifest["stats"]["has_mesh"])
+        self.assertGreater(int(manifest["stats"]["vertex_count"] or 0), 0)
 
 
 class ThreeDApiTests(unittest.TestCase):
@@ -214,8 +223,17 @@ class ThreeDApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.client = TestClient(create_app())
-        cls.image = _ROOT / "generated" / "api_front.png"
-        write_solid_png(cls.image, 64, 64)
+        cls.views = {}
+        colors = {
+            "front": (200, 30, 30),
+            "left": (30, 200, 30),
+            "right": (30, 30, 200),
+            "back": (200, 200, 30),
+        }
+        for name, color in colors.items():
+            path = _ROOT / "generated" / f"api_{name}.png"
+            write_solid_png(path, 64, 64, color)
+            cls.views[name] = str(path)
 
     def test_mock_generate_and_preview_file(self) -> None:
         providers = self.client.get("/api/threed/providers")
@@ -224,12 +242,7 @@ class ThreeDApiTests(unittest.TestCase):
             "/api/threed/jobs",
             json={
                 "provider_id": "mock",
-                "views": {
-                    "front": str(self.image),
-                    "left": str(self.image),
-                    "right": str(self.image),
-                    "back": str(self.image),
-                },
+                "views": dict(self.views),
             },
         )
         self.assertEqual(created.status_code, 200)

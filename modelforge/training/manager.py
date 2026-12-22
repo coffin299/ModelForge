@@ -29,6 +29,10 @@ class TrainingManager:
         self.config = config
         self.gpu = gpu
         self.loras = loras
+        # 実行中の外部学習プロセス。キャンセル時に止める。
+        self._process: subprocess.Popen[str] | None = None
+        self._active_job_id: str | None = None
+        self._cancel_flags: dict[str, bool] = {}
 
     def start(self, dataset_id: str, params: dict[str, Any]) -> dict[str, Any]:
         dataset = self.db.query_one(
@@ -62,16 +66,30 @@ class TrainingManager:
         )
         trainer = os.environ.get("MODELFORGE_LORA_TRAINER", "").strip()
         mock = bool(params.get("mock"))
+        owner = None
+        self._cancel_flags[job_id] = False
+        self._active_job_id = job_id
         try:
-            self.gpu.acquire("training")
+            # 学習開始時だけ GPU 所有権を取る。
+            owner = self.gpu.acquire("training")
+            if self._cancel_flags.get(job_id):
+                raise TrainingError("学習ジョブはキャンセルされました。")
             if mock:
                 output = self._run_mock(job_id, dataset["dataset_path"])
             elif trainer:
-                output = self._run_external(trainer, dataset["dataset_path"], params, log_path)
+                output = self._run_external(
+                    trainer,
+                    dataset["dataset_path"],
+                    params,
+                    log_path,
+                    job_id,
+                )
             else:
                 raise TrainingError(
                     "学習 Worker が未設定です。MODELFORGE_LORA_TRAINER を指定するか mock を使ってください。"
                 )
+            if self._cancel_flags.get(job_id):
+                raise TrainingError("学習ジョブはキャンセルされました。")
             registered = self.loras.register(str(output), name=output.stem)
             self.db.execute(
                 """
@@ -82,17 +100,22 @@ class TrainingManager:
                 ("completed", registered["lora_id"], utc_now(), job_id),
             )
         except Exception as exc:
+            status = "cancelled" if self._cancel_flags.get(job_id) else "failed"
             self.db.execute(
                 """
                 UPDATE lora_training_jobs
                 SET status = ?, error_message = ?, updated_at = ?
                 WHERE job_id = ?
                 """,
-                ("failed", str(exc), utc_now(), job_id),
+                (status, str(exc), utc_now(), job_id),
             )
             raise
         finally:
-            self.gpu.release("training")
+            # 取得できた所有者だけが GPU を解放する。
+            if owner:
+                self.gpu.release("training", owner)
+            self._process = None
+            self._active_job_id = None
         return self.get(job_id)
 
     def get(self, job_id: str) -> dict[str, Any]:
@@ -105,6 +128,13 @@ class TrainingManager:
         return row
 
     def cancel(self, job_id: str) -> dict[str, Any]:
+        """キャンセルフラグを立て、実行中 Worker があれば止める。"""
+        self.get(job_id)
+        self._cancel_flags[job_id] = True
+        process = self._process
+        # 実行中の外部学習だけプロセスを止める。
+        if process is not None and self._active_job_id == job_id:
+            process.terminate()
         self.db.execute(
             """
             UPDATE lora_training_jobs
@@ -129,19 +159,22 @@ class TrainingManager:
         dataset_path: str,
         params: dict[str, Any],
         log_path: Path,
+        job_id: str,
     ) -> Path:
         output = Path(dataset_path) / "trained" / "character.safetensors"
         output.parent.mkdir(parents=True, exist_ok=True)
-        completed = subprocess.run(
+        # シェル連結せず、キャンセル可能なプロセスとして起動する。
+        process = subprocess.Popen(
             [trainer, "--dataset", dataset_path, "--output", str(output)],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            check=False,
         )
-        log_path.write_text(
-            (completed.stdout or "") + "\n" + (completed.stderr or ""),
-            encoding="utf-8",
-        )
-        if completed.returncode != 0 or not output.is_file():
+        self._process = process
+        stdout, stderr = process.communicate()
+        log_path.write_text((stdout or "") + "\n" + (stderr or ""), encoding="utf-8")
+        if self._cancel_flags.get(job_id):
+            raise TrainingError("学習ジョブはキャンセルされました。")
+        if process.returncode != 0 or not output.is_file():
             raise TrainingError("外部学習 Worker が失敗しました。")
         return output

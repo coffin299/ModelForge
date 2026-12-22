@@ -44,6 +44,10 @@ class PromptComposer:
             if llm_positive and phrase.lower() not in haystack.lower():
                 warnings.append(f"Identity Lock を維持するため補完しました: {phrase}")
 
+        # 下位の矛盾句は落とし、Identity Lock を最終プロンプトの正とする。
+        user_explicit = _drop_conflicts(user_explicit, identity_lock)
+        fixed_positive = _drop_conflicts(fixed_positive, identity_lock)
+        llm_positive = _drop_conflicts(llm_positive, identity_lock)
         parts: list[str] = []
         for group in (
             lock_phrases,
@@ -88,6 +92,64 @@ def _dedupe_prompt(text: str) -> str:
         if item and item not in seen:
             seen.append(item)
     return ", ".join(seen)
+
+
+_HAIR_COLORS = (
+    "red",
+    "blue",
+    "silver",
+    "black",
+    "white",
+    "blonde",
+    "brown",
+    "pink",
+    "green",
+    "purple",
+    "gold",
+)
+_EYE_COLORS = _HAIR_COLORS + ("amber", "gray", "grey")
+
+
+def _drop_conflicts(text: str, identity_lock: dict[str, Any]) -> str:
+    """Lock と矛盾する髪色・目色の句を下位テキストから除く。"""
+    if not text:
+        return ""
+    kept: list[str] = []
+    hair = str(identity_lock.get("hair_color") or "").lower()
+    eyes = str(identity_lock.get("eye_color") or "").lower()
+    for raw in text.split(","):
+        item = raw.strip()
+        if not item:
+            continue
+        lowered = item.lower()
+        # 髪色 Lock があるとき、別色の hair 句は採用しない。
+        if hair and "hair" in lowered:
+            locked_color = next((color for color in _HAIR_COLORS if color in hair), None)
+            other = next(
+                (
+                    color
+                    for color in _HAIR_COLORS
+                    if color in lowered and color != locked_color
+                ),
+                None,
+            )
+            if locked_color and other:
+                continue
+        # 目色 Lock があるとき、別色の eye 句は採用しない。
+        if eyes and "eye" in lowered:
+            locked_color = next((color for color in _EYE_COLORS if color in eyes), None)
+            other = next(
+                (
+                    color
+                    for color in _EYE_COLORS
+                    if color in lowered and color != locked_color
+                ),
+                None,
+            )
+            if locked_color and other:
+                continue
+        kept.append(item)
+    return ", ".join(kept)
 
 
 def _lock_phrases(identity_lock: dict[str, Any]) -> list[str]:

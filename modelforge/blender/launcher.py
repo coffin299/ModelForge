@@ -56,8 +56,18 @@ def run_blender_script(
             "Blender 処理に失敗しました: "
             + (completed.stderr or completed.stdout).strip()
         )
-    return {
+    payload = {
         "started": True,
         "returncode": completed.returncode,
         "detail": (completed.stdout or "").strip(),
     }
+    # スクリプトが JSON を出した場合は呼び出し側が統計として使えるようにする。
+    for line in reversed((completed.stdout or "").splitlines()):
+        text = line.strip()
+        if text.startswith("{") and text.endswith("}"):
+            try:
+                payload["json"] = json.loads(text)
+            except json.JSONDecodeError:
+                payload["json"] = None
+            break
+    return payload

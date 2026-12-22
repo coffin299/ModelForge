@@ -15,6 +15,7 @@ from modelforge.image.jobs import JobScheduler
 from modelforge.image.router import ProviderRouter
 from modelforge.lora.service import LoraService
 from modelforge.prompt.composer import PromptComposer
+from modelforge.prompt.schema import validate_prompt_payload
 
 
 class GenerationManager:
@@ -37,6 +38,9 @@ class GenerationManager:
         self.router = ProviderRouter(config)
         self.jobs = JobScheduler(db)
         self.composer = PromptComposer()
+        # 実行中キャンセルで Provider へ割り込むために保持する。
+        self._active_provider = None
+        self._active_job_id = None
         # 共有されていなければ、この Manager 専用の常駐制御を作る。
         self.residency = residency or ModelResidencyController(
             gpu,
@@ -56,10 +60,16 @@ class GenerationManager:
         )
         identity_lock = {}
         if request.get("character_id"):
+            # 存在しないキャラクターでは生成しない。
+            self.characters.get(str(request["character_id"]))
             identity_lock = self.characters.get_locks(str(request["character_id"]))
+        llm_payload = request.get("llm_payload") or {}
+        if llm_payload:
+            # 未検証の LLM JSON は Provider へ渡さない。
+            validate_prompt_payload(llm_payload)
         composed = self.composer.compose(
             {
-                "llm_payload": request.get("llm_payload") or {},
+                "llm_payload": llm_payload,
                 "identity_lock": identity_lock,
                 "user_input": request.get("user_input") or request.get("positive_prompt") or "",
                 "fixed_positive": request.get("fixed_positive", ""),
@@ -82,33 +92,47 @@ class GenerationManager:
             "image",
             eject_after_use=request.get("eject_after_use"),
         )
-        self.gpu.acquire("image")
+        owner = None
         eject_event = None
         result: dict[str, Any] | None = None
+        self._active_provider = provider
+        self._active_job_id = job_id
         try:
+            # prepare 成功後に所有権を取る。失敗しても finally でロックを返す。
+            owner = self.gpu.acquire("image")
             status = await provider.get_status()
             if not status.get("available"):
                 raise ProviderError(
                     status.get("detail") or f"Provider を利用できません: {provider_id}"
                 )
+            if self.jobs.is_cancelled(job_id):
+                raise ProviderError("画像生成はキャンセルされました。")
             # 前回 eject 済みなら、ここで再ロードする。
             await provider.load_model({"checkpoint": request.get("checkpoint")})
-            self.residency.remember("image", provider)
+            await self.residency.adopt("image", provider)
             generate_request = dict(request)
             generate_request.update(
                 {
                     "job_id": job_id,
-                    "positive_prompt": request.get("positive_prompt")
-                    or composed["positive_prompt"],
-                    "negative_prompt": request.get("negative_prompt")
-                    or composed["negative_prompt"],
+                    # Composer 結果を正とし、生の positive_prompt で上書きしない。
+                    "positive_prompt": composed["positive_prompt"],
+                    "negative_prompt": composed["negative_prompt"]
+                    or request.get("negative_prompt")
+                    or "",
                     "lora_stack": prepared_loras["lora_stack"],
                 }
             )
             # LoRA 適用失敗を握りつぶさない。Provider が失敗したら例外にする。
             if prepared_loras["lora_stack"] and not capabilities.get("lora"):
                 raise ProviderError("LoRA を適用できない Provider です。")
+            if request.get("vae") and not capabilities.get("vae", True):
+                raise ProviderError("VAE を適用できない Provider です。")
+            if request.get("reference_images") and not capabilities.get("reference_images"):
+                raise ProviderError("参照画像を適用できない Provider です。")
             result = await provider.generate(generate_request)
+            if self.jobs.is_cancelled(job_id):
+                await provider.cancel(job_id)
+                raise ProviderError("画像生成はキャンセルされました。")
             result_id = new_id("result")
             metadata = {
                 "provider_id": provider_id,
@@ -148,15 +172,33 @@ class GenerationManager:
             self.db.update_job(job_id, status="failed", error_message=str(exc))
             raise
         finally:
-            # 使用後に画像モデルを VRAM から外し、次工程へ渡す。
-            eject_event = await self.residency.finish("image", provider)
-            self.gpu.release("image")
+            # 使用後に画像モデルを VRAM から外し、次工程へ渡す。キャンセル時も必ず外す。
+            try:
+                eject_event = await self.residency.finish("image", provider)
+            finally:
+                # 取得できた所有者だけが GPU を解放する。
+                if owner:
+                    self.gpu.release("image", owner)
+                self._active_provider = None
+                self._active_job_id = None
             if result is not None:
                 result["residency"] = {
                     "role": "image",
                     "ejected": bool(eject_event and eject_event.get("ejected", True)),
                     "event": eject_event,
                 }
+
+    async def cancel_active(self, job_id: str) -> dict[str, Any]:
+        """実行中ジョブへキャンセルを伝え、Provider 側も止める。"""
+        cancelled = self.jobs.request_cancel(job_id)
+        provider = self._active_provider
+        if provider is not None and self._active_job_id == job_id:
+            try:
+                await provider.cancel(job_id)
+            except Exception:
+                # Provider 側キャンセル失敗でもフラグは残す。
+                pass
+        return cancelled
 
     def get_result(self, result_id: str) -> dict[str, Any] | None:
         row = self.db.query_one(

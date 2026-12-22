@@ -69,6 +69,14 @@ class MultiViewService:
         request: dict[str, Any],
     ) -> dict[str, Any]:
         session = self.get_session(session_id)
+        # 未承認または却下の結果が残っている間は次方向へ進まない。
+        pending = [
+            item
+            for item in session["results"]
+            if item.get("approved") not in {1, True}
+        ]
+        if pending:
+            raise JobError("直前ビューが未承認のため、次の方向を生成できません。")
         done = {item["view_id"] for item in session["results"]}
         next_view = next((view for view in session["plan"] if view["view_id"] not in done), None)
         if next_view is None:
@@ -143,3 +151,19 @@ class MultiViewService:
             )
         row["approved"] = 1 if approved else 0
         return row
+
+    def reopen_rejected(self, result_id: str) -> dict[str, Any]:
+        """却下したビューを外し、同じ方向を再生成できるようにする。"""
+        row = self.db.query_one(
+            "SELECT * FROM multiview_results WHERE result_id = ?",
+            (result_id,),
+        )
+        if row is None:
+            raise JobError(f"結果が見つかりません: {result_id}")
+        if row.get("approved") not in {0, False}:
+            raise JobError("却下済みのビューだけ再生成できます。")
+        self.db.execute(
+            "DELETE FROM multiview_results WHERE result_id = ?",
+            (result_id,),
+        )
+        return self.get_session(row["session_id"])

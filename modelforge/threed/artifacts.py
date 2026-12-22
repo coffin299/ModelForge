@@ -54,6 +54,20 @@ class ArtifactStore:
         """新しい Artifact を登録する。既存ファイルは消さない。"""
         if not file_path.is_file():
             raise ThreeDError(f"Artifact ファイルがありません: {file_path}")
+        if character_id:
+            row = self.db.query_one(
+                "SELECT character_id FROM characters WHERE character_id = ?",
+                (character_id,),
+            )
+            if row is None:
+                raise ThreeDError(f"キャラクターが見つかりません: {character_id}")
+        if source_artifact_id:
+            parent = self.db.query_one(
+                "SELECT artifact_id FROM threed_artifacts WHERE artifact_id = ?",
+                (source_artifact_id,),
+            )
+            if parent is None:
+                raise ThreeDError(f"親 Artifact が見つかりません: {source_artifact_id}")
         artifact_id = new_id("art")
         resolved_version = version or self.next_version(character_id, artifact_type)
         now = utc_now()

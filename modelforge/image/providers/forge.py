@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,8 @@ class ForgeImageProvider(ImageGenerationProvider):
         self.output_dir = output_dir
         self.timeout_seconds = timeout_seconds
         self.api_key = api_key
+        # このプロセスが実際にロードを試みたかどうか。
+        self._was_loaded = False
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -67,7 +70,7 @@ class ForgeImageProvider(ImageGenerationProvider):
 
     async def get_status(self) -> dict[str, Any]:
         try:
-            self._get("/sdapi/v1/sd-models")
+            await asyncio.to_thread(self._get, "/sdapi/v1/sd-models")
             return {"provider_id": self.provider_id, "available": True}
         except ProviderError as exc:
             return {
@@ -81,6 +84,7 @@ class ForgeImageProvider(ImageGenerationProvider):
             "txt2img": True,
             "img2img": True,
             "lora": True,
+            "vae": True,
             "cancel": True,
             "reference_images": False,
         }
@@ -101,8 +105,17 @@ class ForgeImageProvider(ImageGenerationProvider):
         return results
 
     async def generate(self, request: dict[str, Any]) -> dict[str, Any]:
+        if request.get("reference_images"):
+            raise ProviderError("Forge は参照画像入力に対応していません。")
+        prompt = str(request.get("positive_prompt", ""))
+        # Forge はプロンプト内の <lora:name:weight> で LoRA を適用する。
+        for item in request.get("lora_stack") or []:
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            prompt = f"{prompt}, <lora:{name}:{float(item.get('weight', 1.0))}>"
         payload = {
-            "prompt": request.get("positive_prompt", ""),
+            "prompt": prompt,
             "negative_prompt": request.get("negative_prompt", ""),
             "steps": int(request.get("steps", 20)),
             "cfg_scale": float(request.get("cfg", 7)),
@@ -122,7 +135,8 @@ class ForgeImageProvider(ImageGenerationProvider):
             override["sd_vae"] = request["vae"]
         if override:
             payload["override_settings"] = override
-        data = self._post("/sdapi/v1/txt2img", payload)
+        # 同期 HTTP でイベントループを止めない。
+        data = await asyncio.to_thread(self._post, "/sdapi/v1/txt2img", payload)
         images = data.get("images") or []
         if not images:
             raise ProviderError("Forge が画像を返しませんでした。")
@@ -149,17 +163,19 @@ class ForgeImageProvider(ImageGenerationProvider):
         }
 
     async def cancel(self, job_id: str) -> dict[str, Any]:
-        self._post("/sdapi/v1/interrupt")
+        await asyncio.to_thread(self._post, "/sdapi/v1/interrupt")
         return {"job_id": job_id, "status": "cancelled"}
 
     async def load_model(self, config: dict[str, Any] | None = None) -> dict[str, Any]:
         """前回 eject した Checkpoint を Forge 側へ戻す。"""
         try:
             # A1111 / Forge 互換の再ロード API を呼ぶ。
-            self._post("/sdapi/v1/reload-checkpoint")
+            await asyncio.to_thread(self._post, "/sdapi/v1/reload-checkpoint")
+            self._was_loaded = True
             return {"provider_id": self.provider_id, "loaded": True, "ejected": False}
         except ProviderError as exc:
             # 再ロード API が無い環境でも、次の生成で Forge が再読込できる場合がある。
+            self._was_loaded = True
             return {
                 "provider_id": self.provider_id,
                 "loaded": True,
@@ -168,12 +184,29 @@ class ForgeImageProvider(ImageGenerationProvider):
 
     async def unload_model(self) -> dict[str, Any]:
         """Forge の Checkpoint を VRAM から外す。"""
+        status = await self.get_status()
+        # 未接続かつ未ロードなら、常駐モデルは無い。
+        if not status.get("available"):
+            if not self._was_loaded:
+                return {
+                    "provider_id": self.provider_id,
+                    "loaded": False,
+                    "ejected": True,
+                    "detail": "Forge は未接続のため常駐なしとして扱います。",
+                }
+            return {
+                "provider_id": self.provider_id,
+                "loaded": True,
+                "ejected": False,
+                "warning": "Forge に接続できず、VRAM 解放を確認できません。",
+            }
         try:
             # ユーザーが起動した Forge にだけ unload を依頼する。プロセスは止めない。
-            self._post("/sdapi/v1/unload-checkpoint")
+            await asyncio.to_thread(self._post, "/sdapi/v1/unload-checkpoint")
+            self._was_loaded = False
             return {"provider_id": self.provider_id, "loaded": False, "ejected": True}
         except ProviderError as exc:
-            # API が無い、または Forge が止まっている場合は警告として返す。
+            # API が無い場合は解放できたふりをしない。
             return {
                 "provider_id": self.provider_id,
                 "loaded": True,

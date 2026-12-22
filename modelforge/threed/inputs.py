@@ -10,7 +10,7 @@ from typing import Any
 from modelforge.character.service import CharacterService
 from modelforge.config import AppConfig
 from modelforge.errors import ThreeDError
-from modelforge.storage import resolve_user_path, validate_image_file
+from modelforge.storage import resolve_user_path, sha256_file, validate_image_file
 
 # ModelForge の view_id を保存ファイル名へ写す。
 VIEW_FILE_NAMES = {
@@ -79,12 +79,13 @@ class ThreeDInputProcessor:
             file_name = VIEW_FILE_NAMES.get(view_id)
             if not file_name:
                 continue
+            # 未承認 Reference は 3D 入力に使わない。
+            if not item.get("approved"):
+                continue
             key = file_name.replace(".png", "")
             current = selected.get(key)
-            # 承認済みを優先し、同じ承認状態なら後勝ちにしない。
-            if current and current.get("approved") and not item.get("approved"):
-                continue
-            if current and not item.get("approved"):
+            # 同じ方向は先に承認されたものを残す。
+            if current:
                 continue
             selected[key] = item
         mapping = {
@@ -106,10 +107,18 @@ class ThreeDInputProcessor:
         original_dir.mkdir(parents=True, exist_ok=True)
         processed_dir.mkdir(parents=True, exist_ok=True)
         stored: dict[str, dict[str, str]] = {}
+        approved_paths = set()
+        if character_id:
+            # キャラクター指定時は承認済み Reference だけを正式入力にする。
+            for item in self.characters.list_references(character_id):
+                if item.get("approved"):
+                    approved_paths.add(str(Path(item["image_path"]).resolve()))
         for key, raw_path in view_paths.items():
             file_name = VIEW_FILE_NAMES.get(key) or f"{key}.png"
             source = resolve_user_path(raw_path, self.config)
             validate_image_file(source)
+            if character_id and str(source.resolve()) not in approved_paths:
+                raise ThreeDError(f"未承認の Reference は 3D 入力に使えません: {key}")
             original_path = original_dir / file_name
             processed_path = processed_dir / file_name
             # 元画像はコピーだけ行い、入力ファイル自体は変更しない。
@@ -144,10 +153,19 @@ class ThreeDInputProcessor:
             warnings.append(f"{name} 画像がありません。")
         inspected = {}
         sizes = []
+        hashes: dict[str, str] = {}
+        duplicates: list[str] = []
         for name, item in views.items():
             path = Path(item["processed"])
             info = inspect_image(path)
             inspected[name] = info
+            if path.is_file():
+                digest = sha256_file(path)
+                hashes[name] = digest
+                same = [other for other, value in hashes.items() if value == digest and other != name]
+                if same:
+                    duplicates.append(name)
+                    warnings.append(f"{name} が {', '.join(same)} と同一画像です。")
             if not info["ok"]:
                 warnings.append(f"{name} 画像が壊れています。")
             if info.get("width") and info.get("height"):
@@ -164,8 +182,13 @@ class ThreeDInputProcessor:
                 "Three-quarter と Face Close-up は Hunyuan3D の公式入力に含まれないため渡しません。"
             )
         return {
-            "ok": not missing and all(item["ok"] for item in inspected.values()),
+            "ok": (
+                not missing
+                and not duplicates
+                and all(item["ok"] for item in inspected.values())
+            ),
             "missing": missing,
+            "duplicates": duplicates,
             "warnings": warnings,
             "inspected": inspected,
         }

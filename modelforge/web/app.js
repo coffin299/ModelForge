@@ -162,8 +162,10 @@ function renderReferences(refs) {
 
 function fillViewsFromReferences(refs) {
   for (const slot of VIEW_SLOTS) {
-    const ref = findReference(refs, slot.keys);
-    if (ref) document.getElementById(slot.input).value = ref.image_path;
+    const approved = (refs || []).filter((item) => item.approved);
+    const ref = findReference(approved, slot.keys);
+    // 承認済み参照だけを 3D 入力欄へ入れる。
+    document.getElementById(slot.input).value = ref ? ref.image_path : "";
   }
 }
 

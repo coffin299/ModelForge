@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from modelforge.config import load_config, remap_destination
+from modelforge.errors import ConfigError
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -37,6 +38,14 @@ class ConfigTests(unittest.TestCase):
             _ROOT / "models" / "hunyuan3d-2mv" / "model.safetensors"
         ).resolve()
         self.assertEqual(mapped, expected)
+
+    def test_remap_rejects_traversal(self) -> None:
+        """models/../../ でモデル保存先の外へ出られない。"""
+        config = load_config(_ROOT)
+        with self.assertRaises(ConfigError):
+            remap_destination("models/../../tmp/evil.bin", config)
+        with self.assertRaises(ConfigError):
+            remap_destination("/etc/cron.d/x", config)
 
 
 if __name__ == "__main__":

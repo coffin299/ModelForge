@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,8 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
         self.timeout_seconds = timeout_seconds
         self.model_path = model_path
         self.loaded = False
+        # 実際にロードを試みたかどうか。未接続工場インスタンスと区別する。
+        self._was_loaded = False
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -53,7 +56,8 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
 
     async def get_status(self) -> dict[str, Any]:
         try:
-            response = requests.get(
+            response = await asyncio.to_thread(
+                requests.get,
                 f"{self.base_url}/models",
                 headers=self._headers(),
                 timeout=self.timeout_seconds,
@@ -74,6 +78,7 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
         if not status["available"]:
             raise ProviderError("llama.cpp サーバに接続できません。")
         self.loaded = True
+        self._was_loaded = True
         return status
 
     async def unload_model(self) -> dict[str, Any]:
@@ -83,7 +88,8 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
         warnings: list[str] = []
         # サーバが落ちているなら、こちらが保持している VRAM は無い。
         try:
-            probe = requests.get(
+            probe = await asyncio.to_thread(
+                requests.get,
                 f"{self.base_url}/models",
                 headers=self._headers(),
                 timeout=2,
@@ -92,10 +98,17 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
         except requests.RequestException:
             reachable = False
         if not reachable:
+            # 一度も載せていないなら常駐なし。載せていれば解放を確認できない。
+            if not getattr(self, "_was_loaded", False):
+                return {
+                    "loaded": False,
+                    "ejected": True,
+                    "detail": "llama.cpp は未ロードのため常駐なしとして扱います。",
+                }
             return {
                 "loaded": False,
-                "ejected": True,
-                "detail": "llama.cpp サーバに接続できないため、常駐なしとして扱います。",
+                "ejected": False,
+                "warning": "llama.cpp サーバに接続できず、VRAM 解放を確認できません。",
             }
         # ユーザー指定の unload URL があれば最優先する。
         custom_url = os.environ.get("MODELFORGE_LLM_UNLOAD_URL", "").strip()
@@ -114,7 +127,8 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
         )
         for url in candidates:
             try:
-                response = requests.post(
+                response = await asyncio.to_thread(
+                    requests.post,
                     url,
                     headers=self._headers(),
                     json={"model": self.model_name},
@@ -151,7 +165,8 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
             ],
         }
         try:
-            response = requests.post(
+            response = await asyncio.to_thread(
+                requests.post,
                 f"{self.base_url}/chat/completions",
                 headers=self._headers(),
                 json=payload,

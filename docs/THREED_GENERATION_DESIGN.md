@@ -36,7 +36,9 @@ docs/THREED_GENERATION_DESIGN.md
 
 ## 3. 既存モジュールとの接続
 
-- Character の `character_references` から方向別画像を抽出する
+- Character の `character_references` から方向別画像を抽出する。未承認 Reference は 3D 入力に使わない
+- 方向間で同一ハッシュの画像、破損画像は Provider 起動前に失敗させる
+- Multi-view は直前ビューが承認されるまで次方向を生成しない。却下ビューは再生成できる
 - Multi-view の `view_id`（`front`、`left_side`、`right_side`、`back`、`front_three_quarter`、`face_closeup`）を維持する
 - GPU 排他に `threed` と `blender` 役割を追加する
 - 低 VRAM 時は画像モデルを eject してから 3D Worker を起動し、Worker 終了後に VRAM を解放する
@@ -94,9 +96,9 @@ Stable Fast 3D:
 
 1. Provider Interface、Registry 参照、Job、Artifact、Mock
 2. 入力処理、Hunyuan3D / SF3D Adapter、独立 Worker
-3. GLB / FBX Export とテクスチャ同梱
+3. GLB / FBX Export とテクスチャ同梱。`has_mesh` と頂点数、glTF 外部参照を検査する
 4. Blender 検出、起動、Blend 管理
-5. 再取り込みと Version 比較
+5. 再取り込みと Version 比較。編集結果は版専用ディレクトリへ複製し、原本は上書きしない
 6. UI、プレビュー、Docs、Mock テスト
 
 実 Hunyuan3D / SF3D 推論は、ユーザーが独立環境とモデルを用意した場合だけ実行する。未導入なら成功したように見せない。

@@ -299,6 +299,11 @@ def remap_destination(destination: str, config: AppConfig) -> Path:
     # 既定の models/ 接頭辞は設定済みモデルディレクトリへ置き換える。
     if normalized == "models" or normalized.startswith("models/"):
         relative = normalized[len("models"):].lstrip("/")
-        return (config.storage.models / relative).resolve()
-    # それ以外はリポジトリルート基準で解決する。
-    return resolve_path(normalized, config.root)
+        destination_path = (config.storage.models / relative).resolve()
+    else:
+        destination_path = resolve_path(normalized, config.root)
+    models_root = config.storage.models.resolve()
+    # 解決後の保存先がモデルディレクトリの外へ出ないことを確認する。
+    if destination_path != models_root and models_root not in destination_path.parents:
+        raise ConfigError(f"モデル保存先が許可範囲外です: {destination_path}")
+    return destination_path

@@ -44,3 +44,12 @@ class CloudImageProvider(ImageGenerationProvider):
 
     async def cancel(self, job_id: str) -> dict[str, Any]:
         raise ProviderError("クラウド Provider が未設定のためキャンセルできません。")
+
+    async def unload_model(self) -> dict[str, Any]:
+        """クラウド Adapter はローカル VRAM を持たない。"""
+        return {
+            "provider_id": self.provider_id,
+            "loaded": False,
+            "ejected": True,
+            "detail": "クラウド Provider はローカル常駐しません。",
+        }

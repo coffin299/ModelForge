@@ -174,7 +174,7 @@ def inspect_mesh(path: Path) -> dict[str, Any]:
     elif suffix == ".fbx":
         stats.update(_inspect_fbx(path))
     elif suffix == ".blend":
-        stats["has_mesh"] = path.stat().st_size > 12
+        stats["has_mesh"] = False
         stats["warnings"].append("Blend の内部統計は Blender なしでは確定しません。")
     elif suffix == ".obj":
         stats.update(_inspect_obj(path))
@@ -203,7 +203,28 @@ def _inspect_glb(path: Path) -> dict[str, Any]:
 def _inspect_gltf(path: Path) -> dict[str, Any]:
     """JSON glTF を読む。"""
     payload = json.loads(path.read_text(encoding="utf-8"))
-    return _stats_from_gltf(payload)
+    stats = _stats_from_gltf(payload)
+    missing = _missing_gltf_refs(path, payload)
+    if missing:
+        stats["has_mesh"] = False
+        stats.setdefault("warnings", []).append(
+            "外部参照が見つかりません: " + ", ".join(missing)
+        )
+    return stats
+
+
+def _missing_gltf_refs(path: Path, payload: dict[str, Any]) -> list[str]:
+    """glTF の外部 buffer / image 参照が実在するか確認する。"""
+    missing: list[str] = []
+    root = path.parent
+    for item in list(payload.get("buffers") or []) + list(payload.get("images") or []):
+        uri = str(item.get("uri") or "")
+        if not uri or uri.startswith("data:"):
+            continue
+        target = (root / uri).resolve()
+        if not target.is_file():
+            missing.append(uri)
+    return missing
 
 
 def _stats_from_gltf(payload: dict[str, Any]) -> dict[str, Any]:
@@ -245,11 +266,11 @@ def _inspect_fbx(path: Path) -> dict[str, Any]:
     warnings: list[str] = []
     if raw.startswith(b"Kaydara FBX Binary"):
         return {
-            "has_mesh": True,
+            "has_mesh": False,
             "warnings": ["バイナリ FBX の詳細統計は Blender なしでは確定しません。"],
         }
     text = raw.decode("utf-8", errors="replace")
-    if "FBX" not in text[:200] and not text.lstrip().startswith(";"):
+    if "FBXHeaderExtension" not in text and "FBXVersion" not in text:
         raise ThreeDError("FBX として読めません。")
     vertex_count = None
     face_count = None
@@ -270,7 +291,7 @@ def _inspect_fbx(path: Path) -> dict[str, Any]:
         "material_count": text.count("Material:") if has_material else 0,
         "texture_count": text.count("Texture:"),
         "uv_set_count": 1 if has_uv else 0,
-        "has_mesh": "Geometry:" in text or "Vertices:" in text,
+        "has_mesh": bool(vertex_count) and vertex_count > 0,
         "warnings": warnings,
     }
 

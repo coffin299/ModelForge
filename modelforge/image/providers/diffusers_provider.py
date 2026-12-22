@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 import sys
@@ -23,7 +24,8 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
 
     async def get_status(self) -> dict[str, Any]:
         try:
-            completed = subprocess.run(
+            completed = await asyncio.to_thread(
+                subprocess.run,
                 [sys.executable, "-m", "modelforge.workers.diffusers_worker", "status"],
                 capture_output=True,
                 text=True,
@@ -63,7 +65,8 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         payload = dict(request)
         payload["output_path"] = str(output_path)
-        completed = subprocess.run(
+        completed = await asyncio.to_thread(
+            subprocess.run,
             [sys.executable, "-m", "modelforge.workers.diffusers_worker", "generate"],
             input=json.dumps(payload),
             capture_output=True,

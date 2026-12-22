@@ -18,7 +18,7 @@ Stable Diffusion 自体の再実装ではありません。画像生成エンジ
 - 学習データセット作成と mock / 外部 Worker による LoRA 学習ジョブ
 - 複数アングルの順次生成と承認
 - GPU 状態確認と実行モード
-- 低 VRAM 向けの順次ロードと使用後 eject
+- 低 VRAM 向けの順次ロードと使用後 eject。Eject 失敗時は次モデルを載せない
 - 画像生成 UI と REST API
 - 初回起動時または手動のモデルダウンロード画面
 - 3D 生成 Provider（mock / Hunyuan3D-2mv / Stable Fast 3D）
@@ -63,6 +63,8 @@ python -m modelforge serve
 ```
 
 ブラウザで `http://127.0.0.1:8765` を開きます。初期 Provider は `mock` です。
+
+`--host 0.0.0.0` のようにループバック以外で待ち受ける場合は、環境変数 `MODELFORGE_API_TOKEN` が必要です。トークンを設定すると `/api/` は認証必須になります。
 
 初回起動時はモデルダウンロード画面が開きます。ライセンス確認後に取得するか、あとで設定画面から取得できます。同意なしの自動ダウンロードはしません。
 
@@ -111,6 +113,8 @@ ModelForge/
 python -m unittest discover -s tests -v
 python scripts/check_repo_safety.py
 ```
+
+`check_repo_safety.py` は追跡中の秘密ファイル、実トークン、モデル本体、大きすぎるバイナリを検出します。識別子の `hf_` は対象にしません。
 
 CI では実 Checkpoint、実 LoRA、実 LLM を使いません。
 

@@ -7,10 +7,16 @@ import zlib
 from pathlib import Path
 
 
-def write_solid_png(path: Path, width: int = 64, height: int = 64) -> None:
+def write_solid_png(
+    path: Path,
+    width: int = 64,
+    height: int = 64,
+    color: tuple[int, int, int] = (0x40, 0x80, 0xC0),
+) -> None:
     """単色 PNG を書き出す。実モデルがなくても保存経路を検証できる。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    raw = b"".join(b"\x00" + (b"\x40\x80\xc0" * width) for _ in range(height))
+    pixel = bytes(color)
+    raw = b"".join(b"\x00" + (pixel * width) for _ in range(height))
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     png = b"".join(
         [

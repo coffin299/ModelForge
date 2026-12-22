@@ -27,6 +27,7 @@ This guide describes each ModelForge UI item in Japanese and English.
 | GPU状態を更新 | GPU 状態を再取得します。 | Reloads GPU status. |
 | モデルを VRAM から外す | LLM、画像、3D のモデルを外します。外部プロセスは止めません。 | Unloads LLM, image, and 3D models. External processes are not stopped. |
 | 使用後にモデルを外す | 各処理のあとで eject し、次のモデルを載せます。 | Ejects the model after each step so the next model can load. |
+| Eject 失敗 | 次のモデルは載せず、手動で外すまで停止します。 | Stops loading the next model until a manual eject succeeds. |
 
 ## Image Generation / 画像生成
 
@@ -52,7 +53,7 @@ This guide describes each ModelForge UI item in Japanese and English.
 | ネガティブプロンプトを自動生成 | Negative Prompt を自動で作ります。 | Builds the negative prompt automatically. |
 | ユーザー指定を最優先 | ユーザー入力を Composer で優先します。 | Keeps user-specified text first. |
 | 画像を生成 | 1 枚の画像を生成します。 | Generates one image. |
-| 複数視点を生成 | 複数方向の画像を順に生成します。 | Sequentially generates multiple views. |
+| 複数視点を生成 | 直前の画像を承認してから次方向を生成します。 | Generates the next view only after the previous image is approved. |
 | LoRA設定 | 登録済み LoRA の強度と有効/無効を切り替えます。 | Sets LoRA weight and enable state. |
 | + LoRAを追加 | LoRA 管理画面を開きます。 | Opens LoRA management. |
 
@@ -82,8 +83,8 @@ This guide describes each ModelForge UI item in Japanese and English.
 | Item / 項目 | 日本語 | English |
 | --- | --- | --- |
 | 3D Provider | Hunyuan3D-2mv は複数視点、Stable Fast 3D は単一画像の補助です。 | Hunyuan3D-2mv is multi-view. Stable Fast 3D is a single-image fallback. |
-| Front / Left / Right / Back | 方向別の入力画像パスです。 | Per-view input image paths. |
+| Front / Left / Right / Back | 承認済みの方向別入力画像パスです。 | Approved per-view input image paths. |
 | 入力を準備して検証 | 元画像を残して複製し、不足を警告します。 | Copies inputs without overwriting originals and warns about problems. |
 | 3Dを生成 | 3D メッシュを生成します。完成扱いは承認後です。 | Generates a 3D mesh. Review is still required. |
 | Blender 実行ファイル | 自動検出できない場合の手動指定です。 | Manual Blender path if auto-detection fails. |
-| 編集モデルを再取り込み | 編集結果を新しい Artifact として登録します。原本は残します。 | Registers the edit as a new artifact and keeps the original. |
+| 編集モデルを再取り込み | 編集結果を版専用ディレクトリへ複製して登録します。原本は残します。 | Copies the edit into a versioned folder and keeps the original. |

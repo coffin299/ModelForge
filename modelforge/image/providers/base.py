@@ -46,10 +46,11 @@ class ImageGenerationProvider(ABC):
         }
 
     async def unload_model(self) -> dict[str, Any]:
-        """モデルを VRAM から外す。未対応 Provider は何もしない。"""
-        # プロセス終了や外部 API が無い場合でも呼び出し側を止めない。
+        """モデルを VRAM から外す。未対応 Provider は成功扱いにしない。"""
+        # unload できない場合は ejected: False を返し、呼び出し側が停止できるようにする。
         return {
             "provider_id": self.provider_id,
-            "loaded": False,
-            "ejected": True,
+            "loaded": True,
+            "ejected": False,
+            "detail": "unload_model が未実装です。",
         }

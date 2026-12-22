@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -113,12 +114,13 @@ class Hunyuan3DProvider(ThreeDGenerationProvider):
             "model_dir": str(self.model_dir),
             "params": request.get("params") or {},
         }
-        completed = run_worker(
+        completed = await asyncio.to_thread(
+            run_worker,
             python_exe,
             [str(self._worker_script()), "generate"],
-            payload=payload,
-            timeout_seconds=int(request.get("timeout_seconds", 1800)),
-            extra_env={
+            payload,
+            int(request.get("timeout_seconds", 1800)),
+            {
                 "MODELFORGE_HUNYUAN3D_ROOT": os.environ.get(
                     "MODELFORGE_HUNYUAN3D_ROOT",
                     "",

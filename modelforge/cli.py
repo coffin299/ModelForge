@@ -69,8 +69,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             _print_info(get_model(models, args.model_id))
             return 0
         if args.command == "serve":
+            import os
             import uvicorn
 
+            host = str(args.host)
+            token = os.environ.get("MODELFORGE_API_TOKEN", "").strip()
+            loopback = host in {"127.0.0.1", "localhost", "::1"}
+            # 外部公開時は無認証起動を拒否する。
+            if not loopback and not token:
+                raise ModelForgeError(
+                    "0.0.0.0 など外部 bind では MODELFORGE_API_TOKEN が必要です。"
+                )
+            if not loopback:
+                print("警告: 外部インターフェースで待ち受けます。API トークン認証を使います。")
             uvicorn.run(
                 "modelforge.api.app:create_app",
                 factory=True,

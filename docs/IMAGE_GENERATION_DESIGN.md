@@ -93,7 +93,7 @@ Composer の優先順位:
 4. LLM 補完
 5. モデル別 Formatter
 
-LLM 出力は JSON Schema で検証する。失敗時はユーザー入力を保持する。
+LLM 出力は JSON Schema で検証する。失敗時はユーザー入力を保持する。生成入口でも `llm_payload` を検証し、未検証 JSON は Provider へ渡さない。`positive_prompt` を指定しても Composer 結果を正とし、Identity Lock と矛盾する髪色・目色は下位句から除く。存在しない `character_id` は拒否する。
 
 ## 7. GPU と低 VRAM
 
@@ -105,6 +105,15 @@ LLM 出力は JSON Schema で検証する。失敗時はユーザー入力を保
 4. VRAM 不足なら全 eject のあと再計測する
 
 Forge は `/sdapi/v1/unload-checkpoint`、ComfyUI は `/free` を使う。llama.cpp は unload API があれば呼び、ユーザーのサーバプロセスは止めない。unload できない場合は警告を返し、解放できたふりはしない。
+
+追加の制御:
+
+1. `prepare` から `finish` までをロックで直列化し、`gpu_mode` に関係なく同時実行は 1 役割にする
+2. 排他判定は eject より前に行い、GPU 解放は所有者トークンが一致したときだけ行う
+3. Eject 失敗時は常駐記録を残して Scheduler を止め、手動 eject が成功するまで新規ロードしない
+4. キャンセル時も Provider へ停止を伝え、finally で必ず eject する
+5. `eject_after_use` のリクエスト上書きはそのジョブだけに適用し、全体設定は変えない
+6. Forge / ComfyUI は LoRA と VAE を実際に適用し、参照画像は未対応なら拒否する
 
 ## 8. 未検証事項
 
@@ -123,4 +132,6 @@ python -m modelforge serve
 ```
 
 既定 URL は `http://127.0.0.1:8765`。初期画像生成 Provider は mock。
+
+`--host 0.0.0.0` などループバック以外で待ち受ける場合は `MODELFORGE_API_TOKEN` が必要。トークン設定時は `/api/` に `Authorization: Bearer` または `X-ModelForge-Token` が必要。モデルスキャンは `models` / `loras` / `llm` 配下だけを許可する。
 

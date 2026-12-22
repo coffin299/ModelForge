@@ -154,8 +154,31 @@ class BlenderService:
         warnings = list(stats.get("warnings") or [])
         if not stats.get("has_mesh"):
             warnings.append("メッシュを確認できませんでした。")
+        version = self.artifacts.next_version(
+            character_id,
+            path.suffix.lower().lstrip("."),
+        )
+        if character_id:
+            dest_dir = (
+                self.config.storage.characters
+                / character_id
+                / "3d"
+                / "reimport"
+                / f"v{version:03d}"
+            )
+        else:
+            dest_dir = (
+                self.config.storage.generated
+                / "threed"
+                / "reimport"
+                / f"v{version:03d}"
+            )
+        dest_dir.mkdir(parents=True, exist_ok=False)
+        dest = dest_dir / path.name
+        # 編集結果は版専用ディレクトリへ複製し、元ファイルは残す。
+        shutil.copy2(path, dest)
         artifact = self.artifacts.register(
-            file_path=path,
+            file_path=dest,
             artifact_type=path.suffix.lower().lstrip("."),
             character_id=character_id,
             generation_job_id=generation_job_id,
@@ -164,7 +187,9 @@ class BlenderService:
                 "origin": "blender_reimport",
                 "stats": stats,
                 "warnings": warnings,
+                "source_path": str(path),
             },
+            version=version,
         )
         comparison = None
         if source_artifact_id:

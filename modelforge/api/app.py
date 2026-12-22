@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -194,7 +195,19 @@ def create_app() -> FastAPI:
     router = ProviderRouter(config)
     threed = ThreeDGenerationManager(config, db, gpu, characters, residency)
     blender = BlenderService(config, db, threed.artifacts)
-    app = FastAPI(title="ModelForge", version="0.4.0")
+    app = FastAPI(title="ModelForge", version="0.4.1")
+    api_token = os.environ.get("MODELFORGE_API_TOKEN", "").strip()
+
+    @app.middleware("http")
+    async def require_api_token(request, call_next):
+        # トークン設定時だけ API を保護する。UI 静的ファイルは通す。
+        if api_token and request.url.path.startswith("/api/"):
+            header = request.headers.get("authorization", "")
+            alt = request.headers.get("x-modelforge-token", "")
+            expected = f"Bearer {api_token}"
+            if header != expected and alt != api_token:
+                return JSONResponse(status_code=401, content={"detail": "認証が必要です。"})
+        return await call_next(request)
     download_jobs: dict[str, dict[str, Any]] = {}
     web_dir = Path(__file__).resolve().parents[1] / "web"
     if web_dir.is_dir():
@@ -292,10 +305,12 @@ def create_app() -> FastAPI:
 
     @app.post("/api/image/models/scan")
     async def scan_generation_models(body: ScanRequest):
-        roots = [Path(item) for item in body.directories] or [
-            config.storage.models,
-            config.storage.loras,
-        ]
+        from modelforge.storage import resolve_scan_path
+
+        if body.directories:
+            roots = [resolve_scan_path(item, config) for item in body.directories]
+        else:
+            roots = [config.storage.models, config.storage.loras]
         found = scan_models(roots, compute_hash=body.compute_hash)
         for item in found:
             db.execute(
@@ -333,7 +348,7 @@ def create_app() -> FastAPI:
 
     @app.post("/api/image/jobs/{job_id}/cancel")
     async def cancel_job(job_id: str):
-        return generation.jobs.request_cancel(job_id)
+        return await generation.cancel_active(job_id)
 
     @app.get("/api/image/results")
     async def list_results(limit: int = 24):
@@ -371,12 +386,14 @@ def create_app() -> FastAPI:
         provider = llm_provider(body.provider_id)
         # 画像モデルが残っていれば先に eject し、LLM だけを載せる。
         await residency.prepare("llm", eject_after_use=body.eject_after_use)
-        gpu.acquire("llm")
+        owner = None
         eject_event = None
         response: dict[str, Any] | None = None
         try:
+            # prepare 成功後に所有権を取る。失敗しても finally でロックを返す。
+            owner = gpu.acquire("llm")
             await provider.load_model({})
-            residency.remember("llm", provider)
+            await residency.adopt("llm", provider)
             enhancer = PromptEnhancer(
                 provider,
                 SystemPromptManager(config.image.system_prompt_path),
@@ -426,7 +443,8 @@ def create_app() -> FastAPI:
         finally:
             # 使用後に LLM を外し、次の画像モデルが載れるようにする。
             eject_event = await residency.finish("llm", provider)
-            gpu.release("llm")
+            if owner:
+                gpu.release("llm", owner)
             if response is not None:
                 response["residency"] = {
                     "role": "llm",
@@ -576,6 +594,11 @@ def create_app() -> FastAPI:
     async def approve_multiview(result_id: str, approved: bool = True):
         return multiview.approve(result_id, approved)
 
+    @app.post("/api/multiview/results/{result_id}/reopen")
+    async def reopen_multiview(result_id: str):
+        # 却下ビューを外し、同じ方向を再生成できるようにする。
+        return multiview.reopen_rejected(result_id)
+
     @app.get("/api/gpu/status")
     async def gpu_status():
         payload = residency.status()
@@ -630,7 +653,7 @@ def create_app() -> FastAPI:
 
     @app.post("/api/threed/jobs/{job_id}/cancel")
     async def cancel_threed_job(job_id: str):
-        return threed.cancel(job_id)
+        return await threed.cancel_active(job_id)
 
     @app.post("/api/threed/jobs/{job_id}/retry")
     async def retry_threed_job(job_id: str):

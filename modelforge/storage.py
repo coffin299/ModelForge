@@ -38,10 +38,13 @@ def ensure_storage_dirs(config: AppConfig) -> None:
         path.mkdir(parents=True, exist_ok=True)
 
 
+_DENIED_NAMES = {".env", ".git", ".hg", ".svn"}
+_DENIED_SUFFIXES = {".pem", ".key", ".p12", ".pfx"}
+
+
 def allowed_roots(config: AppConfig) -> tuple[Path, ...]:
-    """読み書きを許可するルート一覧を返す。"""
+    """読み書きを許可するルート一覧を返す。リポジトリ全体は含めない。"""
     return (
-        config.root.resolve(),
         config.storage.models.resolve(),
         config.storage.outputs.resolve(),
         config.storage.cache.resolve(),
@@ -55,15 +58,39 @@ def allowed_roots(config: AppConfig) -> tuple[Path, ...]:
     )
 
 
+def scan_roots(config: AppConfig) -> tuple[Path, ...]:
+    """モデルスキャンを許可するルート。"""
+    return (
+        config.storage.models.resolve(),
+        config.storage.loras.resolve(),
+        config.storage.llm.resolve(),
+    )
+
+
 def resolve_user_path(path_value: str | Path, config: AppConfig) -> Path:
     """ユーザー指定パスを許可ルート内に限定して解決する。"""
     path = Path(path_value)
     resolved = path.resolve() if path.is_absolute() else (config.root / path).resolve()
+    # 秘密ファイルや VCS 内部は許可ルート内でも拒否する。
+    if resolved.name in _DENIED_NAMES or resolved.suffix.lower() in _DENIED_SUFFIXES:
+        raise StorageError(f"許可されていないパスです: {resolved}")
+    if any(part in _DENIED_NAMES for part in resolved.parts):
+        raise StorageError(f"許可されていないパスです: {resolved}")
     for root in allowed_roots(config):
         # 許可ルート配下なら受け入れる。
         if resolved == root or root in resolved.parents:
             return resolved
     raise StorageError(f"許可されていないパスです: {resolved}")
+
+
+def resolve_scan_path(path_value: str | Path, config: AppConfig) -> Path:
+    """スキャン対象をモデル保存先配下へ限定する。"""
+    path = Path(path_value)
+    resolved = path.resolve() if path.is_absolute() else (config.root / path).resolve()
+    for root in scan_roots(config):
+        if resolved == root or root in resolved.parents:
+            return resolved
+    raise StorageError(f"スキャンが許可されていないパスです: {resolved}")
 
 
 def sha256_file(path: Path) -> str:

@@ -30,6 +30,7 @@ class MockImageProvider(ImageGenerationProvider):
             "txt2img": True,
             "img2img": True,
             "lora": True,
+            "vae": True,
             "cancel": True,
             "reference_images": True,
         }

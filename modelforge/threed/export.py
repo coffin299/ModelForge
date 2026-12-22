@@ -46,17 +46,25 @@ class MeshExporter:
         merged = dict(DEFAULT_EXPORT_SETTINGS)
         if settings:
             merged.update(settings)
+        if output_dir.exists() and any(output_dir.iterdir()):
+            raise ThreeDError(f"Export 先が既に存在します: {output_dir}")
         output_dir.mkdir(parents=True, exist_ok=True)
         textures_dir = output_dir / "textures"
         packed = self._pack_textures(texture_paths or [], textures_dir)
         suffix = export_format.lower().lstrip(".")
         dest = output_dir / f"{output_dir.name}.{suffix}"
+        if dest.exists():
+            raise ThreeDError(f"Export 先ファイルが既に存在します: {dest}")
         if source_path.suffix.lower() == f".{suffix}":
             if source_path.resolve() != dest.resolve():
                 shutil.copy2(source_path, dest)
         else:
             self._convert(source_path, dest, suffix, merged)
         stats = inspect_mesh(dest)
+        if not stats.get("has_mesh") or not stats.get("vertex_count"):
+            stats = self._verify_with_blender(dest, stats)
+        if not stats.get("has_mesh") or not stats.get("vertex_count"):
+            raise ThreeDError("Export 結果に有効なメッシュがありません。")
         manifest = {
             "source": str(source_path),
             "output": str(dest),
@@ -121,6 +129,51 @@ class MeshExporter:
             raise ThreeDError(
                 "Blender 変換に失敗しました: " + str(result.get("detail") or "")
             )
+
+    def _verify_with_blender(
+        self,
+        mesh_path: Path,
+        stats: dict[str, Any],
+    ) -> dict[str, Any]:
+        """FBX / Blend など自前検査が足りない形式を Blender で確認する。"""
+        blender = discover_blender(self.config.threed.blender_executable)
+        if not blender.get("available"):
+            stats.setdefault("warnings", []).append(
+                "Blender が無いためメッシュを検証できません。"
+            )
+            return stats
+        script = (
+            Path(__file__).resolve().parents[1]
+            / "blender"
+            / "scripts"
+            / "validate_mesh.py"
+        )
+        result = run_blender_script(
+            blender["executable"],
+            script,
+            {"source": str(mesh_path)},
+        )
+        report = result.get("json")
+        # Blender スクリプトは stdout 最終行へ JSON を出す。
+        if report is None:
+            detail = str(result.get("detail") or "")
+            for line in reversed(detail.splitlines()):
+                text = line.strip()
+                if text.startswith("{") and text.endswith("}"):
+                    report = json.loads(text)
+                    break
+        if isinstance(report, dict) and report.get("has_mesh"):
+            merged = dict(stats)
+            merged.update(
+                {
+                    "has_mesh": True,
+                    "vertex_count": report.get("vertex_count"),
+                    "face_count": report.get("face_count"),
+                    "object_count": report.get("object_count"),
+                }
+            )
+            return merged
+        return stats
 
     def _verify_textures(self, mesh_path: Path, packed: list[dict[str, str]]) -> None:
         """同梱したテクスチャが実在することだけ確認する。"""

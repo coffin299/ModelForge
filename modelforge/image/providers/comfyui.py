@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -29,6 +30,8 @@ class ComfyUIImageProvider(ImageGenerationProvider):
         self.output_dir = output_dir
         self.timeout_seconds = timeout_seconds
         self._jobs: dict[str, dict[str, Any]] = {}
+        # このプロセスが実際にロードを試みたかどうか。
+        self._was_loaded = False
 
     def _request(self, method: str, path: str, **kwargs: Any) -> Any:
         try:
@@ -47,7 +50,7 @@ class ComfyUIImageProvider(ImageGenerationProvider):
 
     async def get_status(self) -> dict[str, Any]:
         try:
-            self._request("GET", "/system_stats")
+            await asyncio.to_thread(self._request, "GET", "/system_stats")
             return {"provider_id": self.provider_id, "available": True}
         except ProviderError as exc:
             return {
@@ -61,8 +64,9 @@ class ComfyUIImageProvider(ImageGenerationProvider):
             "txt2img": True,
             "img2img": True,
             "lora": True,
+            "vae": True,
             "cancel": True,
-            "reference_images": True,
+            "reference_images": False,
         }
 
     async def list_models(self) -> list[dict[str, Any]]:
@@ -92,23 +96,10 @@ class ComfyUIImageProvider(ImageGenerationProvider):
         checkpoint = request.get("checkpoint")
         if not checkpoint:
             raise ProviderError("ComfyUI 生成には checkpoint の指定が必要です。")
+        if request.get("reference_images"):
+            raise ProviderError("この ComfyUI Workflow は参照画像入力に対応していません。")
         seed = int(request.get("seed", 1))
-        return {
-            "3": {
-                "class_type": "KSampler",
-                "inputs": {
-                    "seed": seed,
-                    "steps": int(request.get("steps", 20)),
-                    "cfg": float(request.get("cfg", 7)),
-                    "sampler_name": request.get("sampler", "euler"),
-                    "scheduler": "normal",
-                    "denoise": 1,
-                    "model": ["4", 0],
-                    "positive": ["6", 0],
-                    "negative": ["7", 0],
-                    "latent_image": ["5", 0],
-                },
-            },
+        workflow: dict[str, Any] = {
             "4": {
                 "class_type": "CheckpointLoaderSimple",
                 "inputs": {"ckpt_name": checkpoint},
@@ -121,34 +112,80 @@ class ComfyUIImageProvider(ImageGenerationProvider):
                     "batch_size": 1,
                 },
             },
-            "6": {
-                "class_type": "CLIPTextEncode",
+        }
+        model_src = ["4", 0]
+        clip_src = ["4", 1]
+        vae_src = ["4", 2]
+        next_id = 10
+        # LoRA は Checkpoint の後ろへ順に繋ぐ。
+        for item in request.get("lora_stack") or []:
+            node_id = str(next_id)
+            next_id += 1
+            path_name = Path(str(item.get("path") or "")).name
+            # ComfyUI は拡張子付きファイル名を要求することが多い。
+            lora_name = path_name or str(item.get("name") or "")
+            workflow[node_id] = {
+                "class_type": "LoraLoader",
                 "inputs": {
-                    "text": request.get("positive_prompt", ""),
-                    "clip": ["4", 1],
+                    "lora_name": lora_name,
+                    "strength_model": float(item.get("weight", 1.0)),
+                    "strength_clip": float(item.get("weight", 1.0)),
+                    "model": model_src,
+                    "clip": clip_src,
                 },
-            },
-            "7": {
-                "class_type": "CLIPTextEncode",
-                "inputs": {
-                    "text": request.get("negative_prompt", ""),
-                    "clip": ["4", 1],
-                },
-            },
-            "8": {
-                "class_type": "VAEDecode",
-                "inputs": {"samples": ["3", 0], "vae": ["4", 2]},
-            },
-            "9": {
-                "class_type": "SaveImage",
-                "inputs": {"filename_prefix": "modelforge", "images": ["8", 0]},
+            }
+            model_src = [node_id, 0]
+            clip_src = [node_id, 1]
+        if request.get("vae"):
+            workflow["20"] = {
+                "class_type": "VAELoader",
+                "inputs": {"vae_name": str(request["vae"])},
+            }
+            vae_src = ["20", 0]
+        workflow["6"] = {
+            "class_type": "CLIPTextEncode",
+            "inputs": {
+                "text": request.get("positive_prompt", ""),
+                "clip": clip_src,
             },
         }
+        workflow["7"] = {
+            "class_type": "CLIPTextEncode",
+            "inputs": {
+                "text": request.get("negative_prompt", ""),
+                "clip": clip_src,
+            },
+        }
+        workflow["3"] = {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": seed,
+                "steps": int(request.get("steps", 20)),
+                "cfg": float(request.get("cfg", 7)),
+                "sampler_name": request.get("sampler", "euler"),
+                "scheduler": "normal",
+                "denoise": 1,
+                "model": model_src,
+                "positive": ["6", 0],
+                "negative": ["7", 0],
+                "latent_image": ["5", 0],
+            },
+        }
+        workflow["8"] = {
+            "class_type": "VAEDecode",
+            "inputs": {"samples": ["3", 0], "vae": vae_src},
+        }
+        workflow["9"] = {
+            "class_type": "SaveImage",
+            "inputs": {"filename_prefix": "modelforge", "images": ["8", 0]},
+        }
+        return workflow
 
     async def generate(self, request: dict[str, Any]) -> dict[str, Any]:
         workflow = self.build_workflow(request)
         client_id = uuid4().hex
-        submitted = self._request(
+        submitted = await asyncio.to_thread(
+            self._request,
             "POST",
             "/prompt",
             json={"prompt": workflow, "client_id": client_id},
@@ -158,7 +195,7 @@ class ComfyUIImageProvider(ImageGenerationProvider):
             raise ProviderError("ComfyUI が prompt_id を返しませんでした。")
         job_id = str(request.get("job_id") or prompt_id)
         # 完了待ちは簡易ポーリング。履歴が来るまで結果パスは未確定。
-        history = self._request("GET", f"/history/{prompt_id}")
+        history = await asyncio.to_thread(self._request, "GET", f"/history/{prompt_id}")
         result = {
             "job_id": job_id,
             "provider_job_id": prompt_id,
@@ -184,7 +221,7 @@ class ComfyUIImageProvider(ImageGenerationProvider):
         return current
 
     async def cancel(self, job_id: str) -> dict[str, Any]:
-        self._request("POST", "/interrupt")
+        await asyncio.to_thread(self._request, "POST", "/interrupt")
         current = self._jobs.get(job_id, {"job_id": job_id})
         current["status"] = "cancelled"
         self._jobs[job_id] = current
@@ -194,6 +231,8 @@ class ComfyUIImageProvider(ImageGenerationProvider):
         """ComfyUI は次の Workflow 実行時にモデルを再ロードする。"""
         # 接続できるだけ確認し、実ロードは generate に任せる。
         status = await self.get_status()
+        if status.get("available"):
+            self._was_loaded = True
         return {
             "provider_id": self.provider_id,
             "loaded": bool(status.get("available")),
@@ -202,16 +241,34 @@ class ComfyUIImageProvider(ImageGenerationProvider):
 
     async def unload_model(self) -> dict[str, Any]:
         """ComfyUI のロード済みモデルを VRAM から外す。"""
+        status = await self.get_status()
+        # 未接続かつ未ロードなら、常駐モデルは無い。
+        if not status.get("available"):
+            if not self._was_loaded:
+                return {
+                    "provider_id": self.provider_id,
+                    "loaded": False,
+                    "ejected": True,
+                    "detail": "ComfyUI は未接続のため常駐なしとして扱います。",
+                }
+            return {
+                "provider_id": self.provider_id,
+                "loaded": True,
+                "ejected": False,
+                "warning": "ComfyUI に接続できず、VRAM 解放を確認できません。",
+            }
         try:
             # 公式の /free でモデル解放とキャッシュ解放を依頼する。
-            self._request(
+            await asyncio.to_thread(
+                self._request,
                 "POST",
                 "/free",
                 json={"unload_models": True, "free_memory": True},
             )
+            self._was_loaded = False
             return {"provider_id": self.provider_id, "loaded": False, "ejected": True}
         except ProviderError as exc:
-            # ComfyUI が止まっている場合は警告として返す。プロセスは止めない。
+            # 解放 API が失敗したら成功扱いにしない。プロセスは止めない。
             return {
                 "provider_id": self.provider_id,
                 "loaded": True,

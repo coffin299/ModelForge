@@ -5,10 +5,11 @@ from __future__ import annotations
 import shutil
 import subprocess
 from dataclasses import dataclass
+from uuid import uuid4
 
 from modelforge.errors import GpuError
 
-# 同時実行を制御するモード。
+# 同時実行を制御するモード。shared でもモデル常駐は 1 役割に制限する。
 GPU_MODES = {"gpu_priority", "llm_priority", "sequential", "shared"}
 
 
@@ -33,6 +34,8 @@ class GpuResourceManager:
         self.mode = mode if mode in GPU_MODES else "sequential"
         self.allow_unknown = allow_unknown
         self._active_role: str | None = None
+        # 実行中ジョブの所有者。release の取り違えを防ぐ。
+        self._owner_token: str | None = None
 
     @property
     def active_role(self) -> str | None:
@@ -79,11 +82,14 @@ class GpuResourceManager:
     def ensure_can_start(self, role: str, required_mb: int | None = None) -> GpuSnapshot:
         """処理開始前に排他と VRAM を確認する。"""
         snapshot = self.snapshot()
-        # Sequential では別役割の処理が動いていれば開始しない。
-        if self.mode == "sequential" and self._active_role not in {None, role}:
+        # モードに関係なく、実行中の別役割があれば開始しない。
+        if self._active_role not in {None, role}:
             raise GpuError(
                 f"{self._active_role} 実行中のため {role} を開始できません。"
             )
+        # 同じ役割でも、既に所有者がいれば二重開始を拒否する。
+        if self._active_role == role and self._owner_token:
+            raise GpuError(f"{role} は既に実行中です。")
         if self.mode == "gpu_priority" and role == "llm" and self._active_role == "image":
             raise GpuError("画像生成優先モードのため LLM を開始できません。")
         if self.mode == "llm_priority" and role == "image" and self._active_role == "llm":
@@ -100,11 +106,28 @@ class GpuResourceManager:
             )
         return snapshot
 
-    def acquire(self, role: str) -> None:
-        """役割を実行中として記録する。"""
+    def acquire(self, role: str) -> str:
+        """役割を実行中として記録し、所有者トークンを返す。"""
+        # 既に別役割が動いていれば上書きしない。
+        if self._active_role not in {None, role}:
+            raise GpuError(
+                f"{self._active_role} 実行中のため {role} を開始できません。"
+            )
+        # 同じ役割の二重 acquire も拒否する。
+        if self._owner_token:
+            raise GpuError(f"{role} は既に実行中です。")
+        token = uuid4().hex
         self._active_role = role
+        self._owner_token = token
+        return token
 
-    def release(self, role: str) -> None:
-        """役割の実行終了を記録する。"""
-        if self._active_role == role:
-            self._active_role = None
+    def release(self, role: str, token: str | None = None) -> None:
+        """所有者だけが実行終了を記録できる。"""
+        # 役割が違えば何もしない。実行中ジョブを誤って空けない。
+        if self._active_role != role:
+            return
+        # トークン不一致なら実行中のまま残す。
+        if token is not None and token != self._owner_token:
+            raise GpuError("GPU 所有者トークンが一致しません。")
+        self._active_role = None
+        self._owner_token = None
