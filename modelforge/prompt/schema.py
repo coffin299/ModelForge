@@ -1,0 +1,127 @@
+"""LLM 出力の JSON Schema 相当検証。"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from modelforge.errors import PromptError
+
+# Character Sheet Planner が返す必須トップレベルキー。
+REQUIRED_KEYS = (
+    "character_identity",
+    "global_generation_settings",
+    "views",
+    "validation_checklist",
+    "uncertainties",
+    "warnings",
+)
+IDENTITY_KEYS = (
+    "name",
+    "species",
+    "body_description",
+    "hair",
+    "eyes",
+    "face",
+    "outfit",
+    "accessories",
+    "distinctive_features",
+    "asymmetry",
+    "unknown_features",
+)
+IDENTITY_LIST_KEYS = (
+    "accessories",
+    "distinctive_features",
+    "asymmetry",
+    "unknown_features",
+)
+SETTINGS_KEYS = (
+    "style",
+    "background",
+    "lighting",
+    "camera",
+    "pose",
+    "consistency_rules",
+)
+VIEW_KEYS = (
+    "front",
+    "left",
+    "right",
+    "back",
+    "three_quarter",
+    "face_closeup",
+)
+VIEW_FIELDS = ("description", "positive_prompt", "negative_prompt")
+TOP_LIST_KEYS = ("validation_checklist", "uncertainties", "warnings")
+
+
+def validate_prompt_payload(payload: Any) -> dict[str, Any]:
+    """Character Sheet Planner の JSON を検証する。"""
+    if not isinstance(payload, dict):
+        raise PromptError("LLM 出力が JSON オブジェクトではありません。")
+    missing = [key for key in REQUIRED_KEYS if key not in payload]
+    if missing:
+        raise PromptError(f"LLM 出力に不足キーがあります: {', '.join(missing)}")
+    _validate_identity(payload["character_identity"])
+    _validate_settings(payload["global_generation_settings"])
+    _validate_views(payload["views"])
+    for key in TOP_LIST_KEYS:
+        if not isinstance(payload[key], list):
+            raise PromptError(f"{key} は配列である必要があります。")
+    return payload
+
+
+def _validate_identity(identity: Any) -> None:
+    """character_identity の型を確認する。"""
+    if not isinstance(identity, dict):
+        raise PromptError("character_identity はオブジェクトである必要があります。")
+    missing = [key for key in IDENTITY_KEYS if key not in identity]
+    if missing:
+        raise PromptError(
+            "character_identity に不足キーがあります: " + ", ".join(missing)
+        )
+    for key in IDENTITY_LIST_KEYS:
+        if not isinstance(identity[key], list):
+            raise PromptError(f"character_identity.{key} は配列である必要があります。")
+    for key in IDENTITY_KEYS:
+        if key in IDENTITY_LIST_KEYS:
+            continue
+        if not isinstance(identity[key], str):
+            raise PromptError(f"character_identity.{key} は文字列である必要があります。")
+
+
+def _validate_settings(settings: Any) -> None:
+    """global_generation_settings の型を確認する。"""
+    if not isinstance(settings, dict):
+        raise PromptError("global_generation_settings はオブジェクトである必要があります。")
+    missing = [key for key in SETTINGS_KEYS if key not in settings]
+    if missing:
+        raise PromptError(
+            "global_generation_settings に不足キーがあります: " + ", ".join(missing)
+        )
+    if not isinstance(settings["consistency_rules"], list):
+        raise PromptError("consistency_rules は配列である必要があります。")
+    for key in SETTINGS_KEYS:
+        if key == "consistency_rules":
+            continue
+        if not isinstance(settings[key], str):
+            raise PromptError(
+                f"global_generation_settings.{key} は文字列である必要があります。"
+            )
+
+
+def _validate_views(views: Any) -> None:
+    """必須ビューが欠けていないことを確認する。"""
+    if not isinstance(views, dict):
+        raise PromptError("views はオブジェクトである必要があります。")
+    missing = [key for key in VIEW_KEYS if key not in views]
+    if missing:
+        raise PromptError(f"views に不足キーがあります: {', '.join(missing)}")
+    for view_id in VIEW_KEYS:
+        view = views[view_id]
+        if not isinstance(view, dict):
+            raise PromptError(f"views.{view_id} はオブジェクトである必要があります。")
+        for field in VIEW_FIELDS:
+            if field not in view or not isinstance(view[field], str):
+                raise PromptError(
+                    f"views.{view_id}.{field} は文字列である必要があります。"
+                )

@@ -1,0 +1,147 @@
+"""学習ジョブ管理。実学習は外部 Worker に委譲する。"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from modelforge.config import AppConfig
+from modelforge.db.store import Database, new_id, utc_now
+from modelforge.errors import TrainingError
+from modelforge.gpu.manager import GpuResourceManager
+from modelforge.lora.service import LoraService
+
+
+class TrainingManager:
+    """学習の開始、状態、キャンセル、成果物登録を扱う。"""
+
+    def __init__(
+        self,
+        db: Database,
+        config: AppConfig,
+        gpu: GpuResourceManager,
+        loras: LoraService,
+    ) -> None:
+        self.db = db
+        self.config = config
+        self.gpu = gpu
+        self.loras = loras
+
+    def start(self, dataset_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        dataset = self.db.query_one(
+            "SELECT * FROM lora_training_datasets WHERE dataset_id = ?",
+            (dataset_id,),
+        )
+        if dataset is None:
+            raise TrainingError(f"データセットが見つかりません: {dataset_id}")
+        self.gpu.ensure_can_start("training")
+        job_id = new_id("train")
+        now = utc_now()
+        log_path = self.config.storage.runtime / f"{job_id}.log"
+        self.db.execute(
+            """
+            INSERT INTO lora_training_jobs (
+                job_id, dataset_id, status, params_json, output_lora_id,
+                log_path, error_message, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                job_id,
+                dataset_id,
+                "queued",
+                json.dumps(params, ensure_ascii=False),
+                None,
+                str(log_path),
+                None,
+                now,
+                now,
+            ),
+        )
+        trainer = os.environ.get("MODELFORGE_LORA_TRAINER", "").strip()
+        mock = bool(params.get("mock"))
+        try:
+            self.gpu.acquire("training")
+            if mock:
+                output = self._run_mock(job_id, dataset["dataset_path"])
+            elif trainer:
+                output = self._run_external(trainer, dataset["dataset_path"], params, log_path)
+            else:
+                raise TrainingError(
+                    "学習 Worker が未設定です。MODELFORGE_LORA_TRAINER を指定するか mock を使ってください。"
+                )
+            registered = self.loras.register(str(output), name=output.stem)
+            self.db.execute(
+                """
+                UPDATE lora_training_jobs
+                SET status = ?, output_lora_id = ?, updated_at = ?
+                WHERE job_id = ?
+                """,
+                ("completed", registered["lora_id"], utc_now(), job_id),
+            )
+        except Exception as exc:
+            self.db.execute(
+                """
+                UPDATE lora_training_jobs
+                SET status = ?, error_message = ?, updated_at = ?
+                WHERE job_id = ?
+                """,
+                ("failed", str(exc), utc_now(), job_id),
+            )
+            raise
+        finally:
+            self.gpu.release("training")
+        return self.get(job_id)
+
+    def get(self, job_id: str) -> dict[str, Any]:
+        row = self.db.query_one(
+            "SELECT * FROM lora_training_jobs WHERE job_id = ?",
+            (job_id,),
+        )
+        if row is None:
+            raise TrainingError(f"学習ジョブが見つかりません: {job_id}")
+        return row
+
+    def cancel(self, job_id: str) -> dict[str, Any]:
+        self.db.execute(
+            """
+            UPDATE lora_training_jobs
+            SET status = ?, updated_at = ?
+            WHERE job_id = ?
+            """,
+            ("cancelled", utc_now(), job_id),
+        )
+        return self.get(job_id)
+
+    def _run_mock(self, job_id: str, dataset_path: str) -> Path:
+        output_dir = Path(dataset_path) / "trained"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        output = output_dir / f"{job_id}.safetensors"
+        # 実重みではないテスト用ダミー。Git 管理対象外ディレクトリへ置く。
+        output.write_bytes(b"MOCK_LORA")
+        return output
+
+    def _run_external(
+        self,
+        trainer: str,
+        dataset_path: str,
+        params: dict[str, Any],
+        log_path: Path,
+    ) -> Path:
+        output = Path(dataset_path) / "trained" / "character.safetensors"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        completed = subprocess.run(
+            [trainer, "--dataset", dataset_path, "--output", str(output)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        log_path.write_text(
+            (completed.stdout or "") + "\n" + (completed.stderr or ""),
+            encoding="utf-8",
+        )
+        if completed.returncode != 0 or not output.is_file():
+            raise TrainingError("外部学習 Worker が失敗しました。")
+        return output

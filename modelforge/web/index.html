@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ModelForge</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark"></span> ModelForge</div>
+      <nav class="top-tabs" id="topTabs">
+        <button data-page="character">キャラクター制作</button>
+        <button data-page="image" class="active">画像生成</button>
+        <button data-page="threed">3D生成</button>
+        <button data-page="blender">Blender編集</button>
+        <button data-page="output">最終出力</button>
+      </nav>
+      <div class="userbox">admin</div>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar">
+        <nav class="side-nav" id="sideNav">
+          <button data-page="image" class="active">画像生成</button>
+          <button data-page="threed">3D生成</button>
+          <button data-page="blender">Blender連携</button>
+          <button data-page="lora">LoRA管理</button>
+          <button data-page="settings">設定</button>
+          <button data-page="logs">ログ</button>
+          <button data-page="help">ヘルプ</button>
+        </nav>
+        <div class="gpu-card">
+          <h3>GPU状況</h3>
+          <div id="gpuName" class="muted">GPU を確認中</div>
+          <div class="muted">使用率 <span id="gpuUtil">--</span></div>
+          <div class="bar"><span id="gpuUtilBar"></span></div>
+          <div class="muted">VRAM <span id="gpuVram">--</span></div>
+          <div class="bar"><span id="gpuVramBar"></span></div>
+        </div>
+      </aside>
+
+      <main class="content">
+        <section class="page" id="page-character">
+          <div class="card stack">
+            <h3>キャラクター制作</h3>
+            <p class="muted">新しいキャラクターを作成し、Identity Lock を保存します。</p>
+            <label class="field">名前 <input id="characterName" placeholder="キャラクター名"></label>
+            <div class="row">
+              <button class="primary" id="createCharacter">作成</button>
+            </div>
+            <label class="field">髪色 <input id="hairColor" placeholder="hair_color"></label>
+            <label class="field">目の色 <input id="eyeColor" placeholder="eye_color"></label>
+            <label class="field">衣装 <input id="outfit" placeholder="outfit"></label>
+            <button class="ghost" id="saveLock">ロックを保存</button>
+            <pre id="characterOut" class="log"></pre>
+          </div>
+        </section>
+
+        <section class="page active" id="page-image">
+          <div class="split">
+            <div class="stack">
+              <div class="card">
+                <div class="row spread">
+                  <h3>キャラクター設定</h3>
+                  <button class="ghost" id="openCharacterDetail">キャラクター詳細</button>
+                </div>
+                <div class="character-pick">
+                  <div class="avatar" id="characterAvatar">未選択</div>
+                  <select id="characterSelect"></select>
+                </div>
+              </div>
+
+              <div class="card">
+                <h3>生成モード</h3>
+                <div class="pill-row" id="modePills">
+                  <button class="pill active" data-mode="reference">参照ベース（推奨）</button>
+                  <button class="pill" data-mode="adaptation">キャラクター適応</button>
+                  <button class="pill" data-mode="hybrid">Blender連携用</button>
+                </div>
+                <select id="mode" class="hidden">
+                  <option value="reference">reference</option>
+                  <option value="adaptation">adaptation</option>
+                  <option value="hybrid">hybrid</option>
+                </select>
+              </div>
+
+              <div class="card">
+                <div class="row spread">
+                  <h3>参照画像（6方向）</h3>
+                  <button class="ghost" id="refreshRefs">全て確認</button>
+                </div>
+                <div class="thumbs" id="referenceThumbs"></div>
+              </div>
+
+              <div class="card">
+                <h3>モデル設定</h3>
+                <label class="field">生成モデル
+                  <select id="provider">
+                    <option value="mock">mock / テスト用</option>
+                    <option value="forge">Stable Diffusion (Forge)</option>
+                    <option value="comfyui">ComfyUI</option>
+                    <option value="diffusers">Diffusers Worker</option>
+                    <option value="cloud">クラウド</option>
+                  </select>
+                </label>
+                <label class="field">Checkpoint
+                  <select id="checkpointSelect"></select>
+                  <input id="checkpoint" class="hidden">
+                </label>
+                <label class="field">VAE
+                  <select id="vaeSelect"></select>
+                  <input id="vae" class="hidden">
+                </label>
+                <label class="field">解像度
+                  <select id="resolution">
+                    <option value="512x512">512 × 512</option>
+                    <option value="768x768">768 × 768</option>
+                    <option value="1024x1024" selected>1024 × 1024</option>
+                  </select>
+                </label>
+                <input id="width" type="hidden" value="1024">
+                <input id="height" type="hidden" value="1024">
+                <div class="param-row">
+                  <label class="field">サンプラー
+                    <select id="sampler">
+                      <option>DPM++ 2M Karras</option>
+                      <option>DPM++ SDE Karras</option>
+                      <option>Euler a</option>
+                      <option>Euler</option>
+                    </select>
+                  </label>
+                  <label class="field">ステップ数 <input id="steps" type="number" value="30"></label>
+                </div>
+                <label class="field">CFG <input id="cfg" type="number" value="7"></label>
+                <label class="field">Seed <input id="seed" type="number" value="1"></label>
+              </div>
+
+              <div class="card">
+                <div class="row spread">
+                  <h3>プロンプト強化</h3>
+                  <span class="status-pill" id="llmStatus">LLM を確認中</span>
+                </div>
+                <div class="row">
+                  <span class="muted">強化モード</span>
+                  <label><input type="radio" name="enhanceMode" value="light"> Light</label>
+                  <label><input type="radio" name="enhanceMode" value="balanced" checked> Balanced</label>
+                  <label><input type="radio" name="enhanceMode" value="creative"> Creative</label>
+                </div>
+                <select id="enhanceMode" class="hidden">
+                  <option value="light">light</option>
+                  <option value="balanced" selected>balanced</option>
+                  <option value="creative">creative</option>
+                </select>
+                <div class="row">
+                  <span class="muted">出力形式</span>
+                  <label><input type="radio" name="promptFormat" value="danbooru" checked> Danbooru Tags</label>
+                  <label><input type="radio" name="promptFormat" value="natural"> Natural Language</label>
+                  <label><input type="radio" name="promptFormat" value="hybrid"> Hybrid</label>
+                </div>
+                <select id="promptFormat" class="hidden">
+                  <option value="danbooru" selected>danbooru</option>
+                  <option value="natural">natural</option>
+                  <option value="hybrid">hybrid</option>
+                  <option value="custom">custom</option>
+                </select>
+                <label>追加の指示（任意）
+                  <textarea id="userInput" placeholder="参照の雰囲気や構図があれば入力してください"></textarea>
+                </label>
+                <div class="row">
+                  <label><input id="autoNegative" type="checkbox" checked> ネガティブプロンプトを自動生成</label>
+                  <label><input id="userPriority" type="checkbox" checked> ユーザー指定を最優先</label>
+                </div>
+                <button class="primary" id="enhanceBtn">プロンプトを強化</button>
+                <textarea id="positive" placeholder="Positive Prompt"></textarea>
+                <textarea id="negative" placeholder="Negative Prompt"></textarea>
+                <div class="row">
+                  <button class="primary" id="generateBtn">画像を生成</button>
+                  <button class="ghost" id="multiviewBtn">複数視点を生成</button>
+                </div>
+                <pre id="progress" class="log"></pre>
+              </div>
+
+              <div class="card">
+                <div class="row spread">
+                  <h3>LoRA設定</h3>
+                  <button class="ghost" id="openLoraPage">+ LoRAを追加</button>
+                </div>
+                <div id="loraList"></div>
+                <input id="loraWeight" type="hidden" value="0.8">
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="row spread">
+                <h3>3Dキャラクタープレビュー</h3>
+                <span class="status-pill" id="readyBadge">準備完了</span>
+              </div>
+              <div class="preview-tabs" id="previewTabs">
+                <button class="active" data-preview="3d">3Dビュー</button>
+                <button data-preview="mesh">メッシュ情報</button>
+                <button data-preview="texture">テクスチャ確認</button>
+              </div>
+              <div class="preview-wrap">
+                <div class="preview-stage">
+                  <div id="viewer"></div>
+                  <img id="preview" class="hidden" alt="生成プレビュー">
+                </div>
+                <div class="preview-strip" id="previewStrip"></div>
+              </div>
+              <pre id="meshStats" class="log hidden"></pre>
+              <pre id="resultMeta" class="hidden"></pre>
+              <div class="footer-actions">
+                <div>
+                  <strong>生成結果</strong>
+                  <div class="muted" id="resultNote">まだ生成結果はありません。</div>
+                </div>
+                <div class="row">
+                  <button class="ghost" id="approveBtn">参照セットへ追加</button>
+                  <button class="ghost" id="openBlenderBtn">Blenderで開く</button>
+                  <select id="exportFormat">
+                    <option value="fbx">FBX</option>
+                    <option value="glb">GLB</option>
+                  </select>
+                  <button class="ghost" id="exportBtn">エクスポート</button>
+                  <button class="primary" id="nextBtn">次へ →</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="page" id="page-threed">
+          <div class="card stack">
+            <h3>3D生成</h3>
+            <p class="muted">参照画像は独立ファイルとして渡します。コンタクトシートは使いません。</p>
+            <label class="field">3D Provider
+              <select id="threedProvider">
+                <option value="mock">mock / テスト用</option>
+                <option value="hunyuan3d-2mv">Hunyuan3D-2mv</option>
+                <option value="stable-fast-3d">Stable Fast 3D</option>
+              </select>
+            </label>
+            <label class="field">Front <input id="viewFront" placeholder="正面画像のパス"></label>
+            <label class="field">Left <input id="viewLeft" placeholder="左側面画像のパス"></label>
+            <label class="field">Right <input id="viewRight" placeholder="右側面画像のパス"></label>
+            <label class="field">Back <input id="viewBack" placeholder="背面画像のパス"></label>
+            <label class="field">Three-quarter <input id="viewThreeQuarter" placeholder="任意"></label>
+            <label class="field">Face <input id="viewFace" placeholder="任意"></label>
+            <div class="row">
+              <button class="ghost" id="prepare3dBtn">入力を準備して検証</button>
+              <button class="primary" id="generate3dBtn">3Dを生成</button>
+              <button class="ghost" id="cancel3dBtn">キャンセル</button>
+              <button class="ghost" id="approve3dBtn">承認</button>
+              <button class="ghost" id="reject3dBtn">却下</button>
+              <button class="ghost" id="regen3dBtn">再生成</button>
+            </div>
+            <pre id="inputReport" class="log"></pre>
+            <pre id="threedProgress" class="log"></pre>
+          </div>
+        </section>
+
+        <section class="page" id="page-blender">
+          <div class="card stack">
+            <h3>Blender連携</h3>
+            <p class="muted">Blender は外部プロセスとして使います。自動インストールはしません。</p>
+            <pre id="blenderStatus" class="log"></pre>
+            <label class="field">実行ファイル <input id="blenderPath" placeholder="Blender のパス"></label>
+            <button class="ghost" id="saveBlenderPath">Blenderパスを保存</button>
+            <label class="field">編集後モデル <input id="reimportPath" placeholder="FBX / GLB / Blend パス"></label>
+            <div class="row">
+              <button class="ghost" id="reimportBtn">編集モデルを再取り込み</button>
+              <button class="ghost" id="backupBlendBtn">プロジェクトをバックアップ</button>
+            </div>
+            <pre id="blenderOut" class="log"></pre>
+          </div>
+        </section>
+
+        <section class="page" id="page-lora">
+          <div class="card stack">
+            <h3>LoRA管理</h3>
+            <label class="field">ファイル <input id="loraPath" placeholder="LoRA ファイルパス"></label>
+            <button class="primary" id="registerLora">LoRAを登録</button>
+            <button class="ghost" id="scanLora">フォルダをスキャン</button>
+            <pre id="loraOut" class="log"></pre>
+          </div>
+        </section>
+
+        <section class="page" id="page-settings">
+          <div class="card stack">
+            <h3>設定</h3>
+            <label class="field">Eject
+              <span><input id="ejectAfterUse" type="checkbox" checked> 使用後にモデルを VRAM から外す</span>
+            </label>
+            <div class="row">
+              <button class="ghost" id="refreshGpuBtn">GPU状態を更新</button>
+              <button class="ghost" id="ejectGpuBtn">モデルを VRAM から外す</button>
+              <button class="primary" id="openDownloadBtn">モデルをダウンロード</button>
+            </div>
+            <pre id="gpuStatus" class="log"></pre>
+            <div id="settingsModels"></div>
+          </div>
+        </section>
+
+        <section class="page" id="page-logs">
+          <div class="card stack">
+            <h3>ログ</h3>
+            <button class="ghost" id="refreshLogs">更新</button>
+            <pre id="logOut" class="log"></pre>
+          </div>
+        </section>
+
+        <section class="page" id="page-help">
+          <div class="card stack">
+            <h3>ヘルプ</h3>
+            <p>生成モデルはユーザーが選びます。特定 Checkpoint は必須ではありません。</p>
+            <p>Forge / ComfyUI / llama.cpp / Blender は、起動済みまたはインストール済みの環境へ接続します。</p>
+            <p>モデル本体は Git に含まれません。初回起動時または設定画面から、ライセンス確認後に取得できます。</p>
+            <p>Hunyuan3D-2mv は複数視点、Stable Fast 3D は単一画像の補助です。</p>
+            <p>低 VRAM 環境では、使用後にモデルを eject してから次のモデルを読み込みます。</p>
+          </div>
+        </section>
+
+        <section class="page" id="page-output">
+          <div class="card stack">
+            <h3>最終出力</h3>
+            <p class="muted">承認済みの 3D Artifact を FBX / GLB で出力します。</p>
+            <div class="row">
+              <button class="ghost" id="exportFbxBtn">Export FBX</button>
+              <button class="ghost" id="exportGlbBtn">Export GLB</button>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="downloadModal">
+    <div class="modal stack">
+      <h3>モデルダウンロード</h3>
+      <p class="muted">初回起動時、または手動でレジストリのモデルを取得できます。ライセンス確認なしでは開始しません。モデル本体は Git に含めません。</p>
+      <div id="downloadList"></div>
+      <label class="row"><input id="acceptLicense" type="checkbox"> 表示されたライセンス条件を確認し、取得に同意します</label>
+      <label class="row"><input id="allowDisabled" type="checkbox" checked> enabled: false の登録モデル取得を許可します</label>
+      <pre id="downloadStatus" class="log"></pre>
+      <div class="row">
+        <button class="primary" id="startDownloadBtn">選択したモデルを取得</button>
+        <button class="ghost" id="skipDownloadBtn">あとで行う</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

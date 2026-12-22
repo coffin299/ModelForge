@@ -1,0 +1,50 @@
+# 既定は Git にテキスト判定と改行正規化を任せる
+* text=auto
+
+# ソースと設定は LF に揃える
+*.py text eol=lf
+*.js text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.jsx text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.txt text eol=lf
+*.sh text eol=lf
+*.gitignore text eol=lf
+*.gitattributes text eol=lf
+
+# Windows 向けスクリプトは CRLF を維持する
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# モデル重みと生成物はバイナリとして扱う
+*.safetensors binary
+*.ckpt binary
+*.pt binary
+*.pth binary
+*.bin binary
+*.gguf binary
+*.ggml binary
+*.onnx binary
+*.engine binary
+*.plan binary
+*.trt binary
+*.tflite binary
+*.mlmodel binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.mp4 binary
+*.webm binary
+*.wav binary
+*.mp3 binary
+*.glb binary
+*.gltf binary
+*.fbx binary

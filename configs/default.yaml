@@ -1,0 +1,50 @@
+# ModelForge の既定保存先。環境変数で上書きできる。
+version: 1
+
+storage:
+  models: ./models
+  outputs: ./outputs
+  cache: ./cache
+  runtime: ./runtime
+  data: ./data
+  loras: ./loras
+  llm: ./llm
+  characters: ./data/characters
+  generated: ./generated
+  datasets: ./data/datasets
+
+download:
+  # 失敗時の再試行回数
+  retries: 3
+  # HTTP 読み込みのタイムアウト秒
+  timeout_seconds: 60
+  # 一時ファイルの拡張子
+  partial_suffix: .part
+
+image:
+  default_provider: mock
+  gpu_mode: sequential
+  allow_unknown_vram: true
+  # 使用後にモデルを VRAM から外し、次のモデルを載せる
+  eject_after_use: true
+  vram_settle_ms: 500
+
+llm:
+  provider: llama_cpp
+  model_name: Qwen3.5-9B-The-Defiant-Fable-Uncensored-Heretic-NEO-IMATRIX-MAX-MTP
+  base_url: http://127.0.0.1:8080/v1
+  model_path: null
+  timeout_seconds: 120
+
+prompt:
+  system_prompt_version: v2
+  default_enhance_mode: balanced
+  auto_negative: true
+  json_repair_attempts: 2
+
+threed:
+  default_provider: mock
+  default_model: hunyuan3d-2mv
+
+blender:
+  executable: null

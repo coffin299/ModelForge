@@ -1,0 +1,27 @@
+# 画像生成 Provider の接続設定。実サービスはユーザーが起動する。
+version: 1
+
+providers:
+  - id: mock
+    type: mock
+    enabled: true
+    base_url: null
+  - id: forge
+    type: forge
+    enabled: true
+    base_url: http://127.0.0.1:7860
+    timeout_seconds: 120
+  - id: comfyui
+    type: comfyui
+    enabled: true
+    base_url: http://127.0.0.1:8188
+    timeout_seconds: 120
+  - id: diffusers
+    type: diffusers
+    enabled: true
+    worker_module: modelforge.workers.diffusers_worker
+  - id: cloud
+    type: cloud
+    enabled: false
+    adapter: unconfigured
+    base_url: null

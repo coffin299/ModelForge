@@ -1,0 +1,70 @@
+# モデル取得ガイド
+
+ModelForge はモデル本体を GitHub に置きません。取得先、保存先、ライセンスだけをリポジトリで管理します。
+
+モデル本体は自動ダウンロードしません。取得前にライセンス確認が必要です。
+
+UI では初回起動時、または設定画面の「モデルをダウンロード」から取得できます。CLI と同じく、ライセンス同意と disabled モデルの明示許可が必要です。
+
+## Hunyuan3D-2mv
+
+- モデル名: Hunyuan3D-2mv
+- 用途: 多視点画像からの 3D 形状生成
+- 公式 Hugging Face: https://huggingface.co/tencent/Hunyuan3D-2mv
+- 公式 GitHub: https://github.com/Tencent-Hunyuan/Hunyuan3D-2
+- 既定バリアント: `hunyuan3d-dit-v2-mv`
+- 保存先:
+  - `models/hunyuan3d-2mv/hunyuan3d-dit-v2-mv/config.yaml`
+  - `models/hunyuan3d-2mv/hunyuan3d-dit-v2-mv/model.fp16.safetensors`
+- 容量: safetensors は 4,928,151,562 bytes
+- 必要環境: 公式 README では形状生成に 6 GB VRAM。RAM は未確認
+- ライセンス: Tencent Hunyuan 3D 2.0 Community License Agreement
+  - https://huggingface.co/tencent/Hunyuan3D-2/blob/main/LICENSE
+  - EU / UK / 韓国ではライセンスが適用されない
+  - 商用利用は条件付き。月間アクティブユーザー 100 万超は別許諾
+  - 再配布は条件付き
+  - 出力を他モデルの学習に使ってはならない
+
+### ダウンロード方法
+
+1. 依存関係を入れる
+2. ライセンスを確認する
+3. 明示フラグ付きで取得する
+
+```bat
+python -m pip install -r requirements.txt
+python -m modelforge info hunyuan3d-2mv
+python -m modelforge download hunyuan3d-2mv --accept-license --allow-disabled
+```
+
+認証が必要なモデルでは、環境変数 `HF_TOKEN` または `HUGGINGFACE_HUB_TOKEN` を使います。トークンをソースや registry に書かないでください。
+
+### 注意事項
+
+- `.ckpt` は pickle を含むため、既定取得対象にしていません
+- `fast` / `turbo` バリアントは registry に記録していますが、既定ダウンロード対象外です
+- テクスチャ生成用の Paint モデルは別リポジトリであり、今回の仮登録には含めていません
+- ダウンロードしたファイルは Git 管理対象外です
+- 推論は独立 Worker 環境で行います。本体の Python 環境へ hy3dgen を入れないでください
+
+## Stable Fast 3D
+
+- モデル名: Stable Fast 3D
+- 用途: 単一画像からの補助 3D 再構成。マルチビュー生成の代替ではない
+- 公式 Hugging Face: https://huggingface.co/stabilityai/stable-fast-3d
+- 公式 GitHub: https://github.com/Stability-AI/stable-fast-3d
+- 保存先:
+  - `models/stable-fast-3d/config.yaml`
+  - `models/stable-fast-3d/model.safetensors`
+- 容量: safetensors は 4,024,289,892 bytes
+- チェックサム: 公式 LFS 値が未確認のため未登録
+- 必要環境: 公式 README では単一画像入力で約 6 GB VRAM。RAM は未確認
+- ライセンス: Stability AI Community License
+  - https://stability.ai/license
+  - 年商 100 万米ドル以上の商用利用は Enterprise License が必要
+  - Hugging Face 上で gated
+
+```bat
+python -m modelforge info stable-fast-3d
+python -m modelforge download stable-fast-3d --accept-license --allow-disabled
+```

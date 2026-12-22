@@ -1,0 +1,13 @@
+# モデル利用プロファイル。レジストリのモデル ID を参照する。
+version: 1
+
+profiles:
+  - id: placeholder-3d-shape
+    name: Placeholder 3D Shape
+    description: 仮登録モデル Hunyuan3D-2mv を参照する形状生成プロファイル
+    model_id: hunyuan3d-2mv
+    variant: hunyuan3d-dit-v2-mv
+    enabled: false
+    notes:
+      - 推論は独立 Worker が必要
+      - モデル選定が確定するまで自動利用しない

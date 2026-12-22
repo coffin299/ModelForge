@@ -1,0 +1,803 @@
+"""FastAPI アプリケーション。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from modelforge.character.service import CharacterService
+from modelforge.config import load_config
+from modelforge.db.store import Database, utc_now
+from modelforge.download.manager import download_model
+from modelforge.errors import ModelForgeError
+from modelforge.license_gate import DownloadConsent, ensure_download_allowed
+from modelforge.registry import get_model, load_registry
+from modelforge.setup_state import load_setup, registry_payload, save_setup
+from modelforge.gpu.manager import GpuResourceManager
+from modelforge.gpu.residency import ModelResidencyController
+from modelforge.image.generation import GenerationManager
+from modelforge.image.router import ProviderRouter
+from modelforge.image.scan import scan_models
+from modelforge.lora.service import LoraService
+from modelforge.multiview.service import MultiViewService
+from modelforge.prompt.composer import PromptComposer
+from modelforge.prompt.enhancer import PromptEnhancer
+from modelforge.prompt.providers.llamacpp import LlamaCppPromptProvider
+from modelforge.prompt.providers.mock import MockPromptProvider
+from modelforge.prompt.system_prompt import SystemPromptManager
+from modelforge.blender.service import BlenderService
+from modelforge.storage import ensure_storage_dirs
+from modelforge.threed.generation import ThreeDGenerationManager
+from modelforge.training.caption import CaptionGenerator
+from modelforge.training.dataset import DatasetBuilder
+from modelforge.training.evaluator import TrainingEvaluator
+from modelforge.training.manager import TrainingManager
+
+
+class ProviderRegisterRequest(BaseModel):
+    provider_id: str
+    provider_type: str
+    base_url: str | None = None
+
+
+class ScanRequest(BaseModel):
+    directories: list[str] = Field(default_factory=list)
+    compute_hash: bool = False
+
+
+class EnhanceRequest(BaseModel):
+    user_input: str
+    mode: str = "balanced"
+    prompt_format: str = "hybrid"
+    character_id: str | None = None
+    provider_id: str | None = None
+    auto_negative: bool | None = None
+    fixed_positive: str = ""
+    fixed_negative: str = ""
+    eject_after_use: bool | None = None
+
+
+class GenerateRequest(BaseModel):
+    provider_id: str | None = None
+    checkpoint: str | None = None
+    vae: str | None = None
+    positive_prompt: str = ""
+    negative_prompt: str = ""
+    user_input: str = ""
+    width: int = 512
+    height: int = 512
+    steps: int = 20
+    cfg: float = 7
+    seed: int = 1
+    sampler: str = "euler"
+    lora_stack: list[dict[str, Any]] = Field(default_factory=list)
+    character_id: str | None = None
+    prompt_format: str = "hybrid"
+    llm_payload: dict[str, Any] = Field(default_factory=dict)
+    eject_after_use: bool | None = None
+
+
+class CharacterCreateRequest(BaseModel):
+    name: str
+    profile: dict[str, Any] = Field(default_factory=dict)
+
+
+class IdentityLockRequest(BaseModel):
+    locks: dict[str, Any]
+
+
+class ReferenceRequest(BaseModel):
+    image_path: str
+    view_id: str | None = None
+    approved: bool = False
+
+
+class LoraRegisterRequest(BaseModel):
+    file_path: str
+    name: str | None = None
+    trigger_words: list[str] = Field(default_factory=list)
+    weight: float = 1.0
+
+
+class DatasetRequest(BaseModel):
+    image_paths: list[str]
+    character_id: str | None = None
+    captions: dict[str, str] = Field(default_factory=dict)
+
+
+class TrainRequest(BaseModel):
+    dataset_id: str
+    mock: bool = False
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class MultiViewCreateRequest(BaseModel):
+    character_id: str | None = None
+    generate: dict[str, Any] = Field(default_factory=dict)
+
+
+class ThreeDJobRequest(BaseModel):
+    character_id: str | None = None
+    provider_id: str | None = None
+    model_id: str | None = None
+    views: dict[str, str] = Field(default_factory=dict)
+    params: dict[str, Any] = Field(default_factory=dict)
+    require_complete_views: bool = False
+    eject_after_use: bool | None = None
+
+
+class ThreeDReviewRequest(BaseModel):
+    action: str
+
+
+class ThreeDExportRequest(BaseModel):
+    artifact_id: str
+    format: str = "fbx"
+    settings: dict[str, Any] = Field(default_factory=dict)
+
+
+class BlenderPathRequest(BaseModel):
+    executable: str
+
+
+class BlenderOpenRequest(BaseModel):
+    artifact_id: str
+    gui: bool = True
+
+
+class BlenderImportRequest(BaseModel):
+    file_path: str
+    character_id: str | None = None
+    source_artifact_id: str | None = None
+    generation_job_id: str | None = None
+
+
+class ModelDownloadRequest(BaseModel):
+    accept_license: bool = False
+    allow_disabled: bool = False
+    variant: str | None = None
+    force: bool = False
+
+
+class SetupCompleteRequest(BaseModel):
+    skipped_download: bool = False
+
+
+def create_app() -> FastAPI:
+    """設定を読み、API と UI を組み立てる。"""
+    config = load_config()
+    ensure_storage_dirs(config)
+    db = Database(config.image.db_path)
+    gpu = GpuResourceManager(
+        mode=config.image.gpu_mode,
+        allow_unknown=config.image.allow_unknown_vram,
+    )
+    residency = ModelResidencyController(
+        gpu,
+        eject_after_use=config.image.eject_after_use,
+        settle_ms=config.image.vram_settle_ms,
+    )
+    characters = CharacterService(db, config)
+    loras = LoraService(db, config)
+    generation = GenerationManager(config, db, gpu, characters, loras, residency)
+    multiview = MultiViewService(db, generation, characters)
+    datasets = DatasetBuilder(db, config)
+    training = TrainingManager(db, config, gpu, loras)
+    router = ProviderRouter(config)
+    threed = ThreeDGenerationManager(config, db, gpu, characters, residency)
+    blender = BlenderService(config, db, threed.artifacts)
+    app = FastAPI(title="ModelForge", version="0.4.0")
+    download_jobs: dict[str, dict[str, Any]] = {}
+    web_dir = Path(__file__).resolve().parents[1] / "web"
+    if web_dir.is_dir():
+        app.mount("/static", StaticFiles(directory=web_dir), name="static")
+
+    def llm_provider(provider_id: str | None):
+        selected = provider_id or config.image.llm_provider
+        if selected == "mock":
+            return MockPromptProvider()
+        return LlamaCppPromptProvider(
+            config.image.llm_base_url,
+            config.image.llm_model_name,
+            timeout_seconds=config.image.llm_timeout_seconds,
+            model_path=config.image.llm_model_path,
+        )
+
+    # 記録が無くても、既定バックエンドへ unload を依頼できるようにする。
+    residency.register_backend("llm", lambda: llm_provider(None))
+    residency.register_backend(
+        "image",
+        lambda: router.create(
+            residency.last_provider_ids.get("image") or config.image.default_provider
+        ),
+    )
+    residency.register_backend(
+        "threed",
+        lambda: threed.router.create(
+            residency.last_provider_ids.get("threed") or config.threed.default_provider
+        ),
+    )
+
+    @app.exception_handler(ModelForgeError)
+    async def handle_app_error(_, exc: ModelForgeError):
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+    @app.get("/")
+    async def index():
+        index_path = web_dir / "index.html"
+        if not index_path.is_file():
+            return {"name": "ModelForge", "ui": False}
+        return FileResponse(index_path)
+
+    @app.get("/api/image/providers")
+    async def list_providers():
+        items = []
+        for provider_id in router.list_provider_ids():
+            provider = router.create(provider_id)
+            items.append(
+                {
+                    "provider_id": provider_id,
+                    "status": await provider.get_status(),
+                    "capabilities": await provider.get_capabilities(),
+                }
+            )
+        return {"providers": items}
+
+    @app.post("/api/image/providers")
+    async def register_provider(body: ProviderRegisterRequest):
+        db.execute(
+            """
+            INSERT OR REPLACE INTO generation_providers (
+                provider_id, provider_type, base_url, enabled,
+                capabilities_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                body.provider_id,
+                body.provider_type,
+                body.base_url,
+                1,
+                "{}",
+                utc_now(),
+                utc_now(),
+            ),
+        )
+        return {"provider_id": body.provider_id, "registered": True}
+
+    @app.get("/api/image/providers/{provider_id}/status")
+    async def provider_status(provider_id: str):
+        provider = router.create(provider_id)
+        return await provider.get_status()
+
+    @app.get("/api/image/providers/{provider_id}/models")
+    async def provider_models(provider_id: str):
+        provider = router.create(provider_id)
+        try:
+            models = await provider.list_models()
+        except ModelForgeError as exc:
+            return {"models": [], "detail": str(exc)}
+        return {"models": models}
+
+    @app.get("/api/image/models")
+    async def list_models():
+        return {"models": db.query("SELECT * FROM generation_models")}
+
+    @app.post("/api/image/models/scan")
+    async def scan_generation_models(body: ScanRequest):
+        roots = [Path(item) for item in body.directories] or [
+            config.storage.models,
+            config.storage.loras,
+        ]
+        found = scan_models(roots, compute_hash=body.compute_hash)
+        for item in found:
+            db.execute(
+                """
+                INSERT OR REPLACE INTO generation_models (
+                    model_id, name, model_type, architecture, file_path, file_size,
+                    sha256, base_model, provider_compatibility_json, metadata_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    item["model_id"],
+                    item["name"],
+                    item["model_type"],
+                    item["architecture"],
+                    item["file_path"],
+                    item["file_size"],
+                    item["sha256"],
+                    item["base_model"],
+                    json.dumps(item["provider_compatibility"]),
+                    item["metadata_status"],
+                ),
+            )
+        return {"models": found}
+
+    @app.post("/api/image/generate")
+    async def generate_image(body: GenerateRequest):
+        return await generation.generate_now(body.model_dump())
+
+    @app.get("/api/image/jobs/{job_id}")
+    async def get_job(job_id: str):
+        job = db.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        return job
+
+    @app.post("/api/image/jobs/{job_id}/cancel")
+    async def cancel_job(job_id: str):
+        return generation.jobs.request_cancel(job_id)
+
+    @app.get("/api/image/results")
+    async def list_results(limit: int = 24):
+        rows = db.query(
+            """
+            SELECT result_id, job_id, image_path, approved, created_at
+            FROM generation_results
+            ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (max(1, min(limit, 100)),),
+        )
+        return {"results": rows}
+
+    @app.get("/api/image/results/{result_id}")
+    async def get_result(result_id: str):
+        result = generation.get_result(result_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="result not found")
+        return result
+
+    @app.get("/api/image/results/{result_id}/file")
+    async def get_result_file(result_id: str):
+        result = generation.get_result(result_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="result not found")
+        image_path = Path(result["image_path"])
+        if not image_path.is_file():
+            raise HTTPException(status_code=404, detail="image not found")
+        return FileResponse(image_path)
+
+    @app.post("/api/prompt/enhance")
+    async def enhance_prompt(body: EnhanceRequest):
+        locks = characters.get_locks(body.character_id) if body.character_id else {}
+        provider = llm_provider(body.provider_id)
+        # 画像モデルが残っていれば先に eject し、LLM だけを載せる。
+        await residency.prepare("llm", eject_after_use=body.eject_after_use)
+        gpu.acquire("llm")
+        eject_event = None
+        response: dict[str, Any] | None = None
+        try:
+            await provider.load_model({})
+            residency.remember("llm", provider)
+            enhancer = PromptEnhancer(
+                provider,
+                SystemPromptManager(config.image.system_prompt_path),
+                repair_attempts=config.image.json_repair_attempts,
+            )
+            payload = await enhancer.enhance(
+                {
+                    "user_input": body.user_input,
+                    "mode": body.mode,
+                    "prompt_format": body.prompt_format,
+                    "identity_lock": locks,
+                }
+            )
+            composed = PromptComposer().compose(
+                {
+                    "llm_payload": payload,
+                    "identity_lock": locks,
+                    "user_input": body.user_input,
+                    "fixed_positive": body.fixed_positive,
+                    "fixed_negative": body.fixed_negative,
+                    "prompt_format": body.prompt_format,
+                    "auto_negative": (
+                        config.image.auto_negative
+                        if body.auto_negative is None
+                        else body.auto_negative
+                    ),
+                }
+            )
+            db.execute(
+                """
+                INSERT INTO prompt_history (history_id, user_input, composed_json, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    f"prompt_{utc_now()}",
+                    body.user_input,
+                    json.dumps(composed, ensure_ascii=False),
+                    utc_now(),
+                ),
+            )
+            response = {
+                "llm": payload,
+                "composed": composed,
+                "user_input": body.user_input,
+            }
+            return response
+        finally:
+            # 使用後に LLM を外し、次の画像モデルが載れるようにする。
+            eject_event = await residency.finish("llm", provider)
+            gpu.release("llm")
+            if response is not None:
+                response["residency"] = {
+                    "role": "llm",
+                    "ejected": bool(eject_event and eject_event.get("ejected", True)),
+                    "event": eject_event,
+                }
+
+    @app.get("/api/prompt/templates")
+    async def prompt_templates():
+        text = SystemPromptManager(config.image.system_prompt_path).load()
+        return {"templates": [{"version": "v2", "body": text}]}
+
+    @app.get("/api/prompt/history")
+    async def prompt_history():
+        return {"history": db.query("SELECT * FROM prompt_history ORDER BY created_at DESC")}
+
+    @app.get("/api/llm/providers")
+    async def llm_providers():
+        return {
+            "providers": [
+                {"provider_id": "mock"},
+                {"provider_id": "llama_cpp", "model_name": config.image.llm_model_name},
+            ]
+        }
+
+    @app.get("/api/llm/status")
+    async def llm_status():
+        return await llm_provider(None).get_status()
+
+    @app.get("/api/characters")
+    async def list_characters():
+        return {"characters": characters.list_characters()}
+
+    @app.post("/api/characters")
+    async def create_character(body: CharacterCreateRequest):
+        return characters.create(body.name, body.profile)
+
+    @app.get("/api/characters/{character_id}")
+    async def get_character(character_id: str):
+        return characters.get(character_id)
+
+    @app.post("/api/characters/{character_id}/references")
+    async def add_reference(character_id: str, body: ReferenceRequest):
+        return characters.add_reference(
+            character_id,
+            body.image_path,
+            view_id=body.view_id,
+            approved=body.approved,
+        )
+
+    @app.get("/api/references/{reference_id}/file")
+    async def reference_file(reference_id: str):
+        row = db.query_one(
+            "SELECT * FROM character_references WHERE reference_id = ?",
+            (reference_id,),
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="reference not found")
+        image_path = Path(row["image_path"]).resolve()
+        allowed_roots = [
+            config.storage.generated.resolve(),
+            config.storage.characters.resolve(),
+            config.storage.outputs.resolve(),
+            config.storage.data.resolve(),
+        ]
+        if not image_path.is_file() or not any(
+            image_path.is_relative_to(root) for root in allowed_roots
+        ):
+            raise HTTPException(status_code=404, detail="reference file not found")
+        return FileResponse(image_path)
+
+    @app.post("/api/characters/{character_id}/identity-lock")
+    async def set_identity_lock(character_id: str, body: IdentityLockRequest):
+        return characters.set_locks(character_id, body.locks)
+
+    @app.post("/api/characters/{character_id}/loras/{lora_id}")
+    async def bind_character_lora(character_id: str, lora_id: str, weight: float = 1.0):
+        return characters.bind_lora(character_id, lora_id, weight)
+
+    @app.get("/api/loras")
+    async def list_loras():
+        return {"loras": loras.list_loras()}
+
+    @app.post("/api/loras")
+    async def register_lora(body: LoraRegisterRequest):
+        return loras.register(
+            body.file_path,
+            name=body.name,
+            trigger_words=body.trigger_words,
+            weight=body.weight,
+        )
+
+    @app.post("/api/loras/scan")
+    async def scan_loras():
+        return {"loras": loras.scan()}
+
+    @app.get("/api/loras/compatibility")
+    async def lora_compatibility(lora_id: str, architecture: str = "unknown"):
+        return loras.compatibility(lora_id, architecture)
+
+    @app.get("/api/loras/{lora_id}")
+    async def get_lora(lora_id: str):
+        return loras.get(lora_id)
+
+    @app.post("/api/loras/training")
+    async def start_training(body: TrainRequest):
+        params = dict(body.params)
+        params["mock"] = body.mock
+        # 学習の前に推論モデルを外し、学習後も常駐させない。
+        await residency.prepare("training")
+        try:
+            return training.start(body.dataset_id, params)
+        finally:
+            await residency.eject_all()
+
+    @app.get("/api/loras/training/{job_id}")
+    async def get_training(job_id: str):
+        return training.get(job_id)
+
+    @app.post("/api/datasets")
+    async def create_dataset(body: DatasetRequest):
+        return datasets.build(body.image_paths, body.character_id, body.captions)
+
+    @app.post("/api/captions")
+    async def create_caption(character_id: str, image_notes: str = ""):
+        locks = characters.get_locks(character_id)
+        return CaptionGenerator().generate(locks, image_notes)
+
+    @app.get("/api/loras/training/{job_id}/evaluate")
+    async def evaluate_training(job_id: str):
+        job = training.get(job_id)
+        return TrainingEvaluator().summarize(job.get("output_lora_id") or "", [])
+
+    @app.post("/api/multiview/sessions")
+    async def create_multiview(body: MultiViewCreateRequest):
+        return multiview.create_session(body.character_id)
+
+    @app.get("/api/multiview/sessions/{session_id}")
+    async def get_multiview(session_id: str):
+        return multiview.get_session(session_id)
+
+    @app.post("/api/multiview/sessions/{session_id}/generate")
+    async def generate_multiview(session_id: str, body: GenerateRequest):
+        return await multiview.generate_next(session_id, body.model_dump())
+
+    @app.post("/api/multiview/results/{result_id}/approve")
+    async def approve_multiview(result_id: str, approved: bool = True):
+        return multiview.approve(result_id, approved)
+
+    @app.get("/api/gpu/status")
+    async def gpu_status():
+        payload = residency.status()
+        # 旧クライアント向けに GPU 実測値もトップレベルへ残す。
+        payload.update(payload.get("gpu") or {})
+        return payload
+
+    @app.post("/api/gpu/eject")
+    async def gpu_eject():
+        events = await residency.eject_all()
+        return {"ejected": events, "status": residency.status()}
+
+    @app.get("/api/threed/providers")
+    async def list_threed_providers():
+        items = []
+        for provider_id in threed.router.list_provider_ids():
+            provider = threed.router.create(provider_id)
+            items.append(
+                {
+                    "provider_id": provider_id,
+                    "status": await provider.get_status(),
+                    "capabilities": await provider.get_capabilities(),
+                    "models": await provider.list_models(),
+                }
+            )
+        return {"providers": items}
+
+    @app.post("/api/threed/inputs/prepare")
+    async def prepare_threed_inputs(body: ThreeDJobRequest):
+        job_id = "preview"
+        if body.views:
+            return threed.inputs.prepare(body.views, body.character_id, job_id)
+        if body.character_id:
+            return threed.inputs.extract_from_character(body.character_id, job_id)
+        raise HTTPException(status_code=400, detail="character_id か views が必要です。")
+
+    @app.post("/api/threed/jobs")
+    async def create_threed_job(body: ThreeDJobRequest):
+        return await threed.generate_now(body.model_dump())
+
+    @app.get("/api/threed/jobs")
+    async def list_threed_jobs(character_id: str | None = None):
+        return {"jobs": threed.list_jobs(character_id)}
+
+    @app.get("/api/threed/jobs/{job_id}")
+    async def get_threed_job(job_id: str):
+        job = threed.get_job(job_id)
+        job["artifacts"] = [
+            threed.artifacts.get(item) for item in job.get("output_artifact_ids") or []
+        ]
+        return job
+
+    @app.post("/api/threed/jobs/{job_id}/cancel")
+    async def cancel_threed_job(job_id: str):
+        return threed.cancel(job_id)
+
+    @app.post("/api/threed/jobs/{job_id}/retry")
+    async def retry_threed_job(job_id: str):
+        created = threed.retry(job_id)
+        return await threed.run_job(created["job_id"])
+
+    @app.post("/api/threed/jobs/{job_id}/review")
+    async def review_threed_job(job_id: str, body: ThreeDReviewRequest):
+        return threed.review(job_id, body.action)
+
+    @app.get("/api/threed/artifacts")
+    async def list_threed_artifacts(character_id: str | None = None):
+        if character_id:
+            return {"artifacts": threed.artifacts.list_for_character(character_id)}
+        return {"artifacts": threed.artifacts.list_all()}
+
+    @app.get("/api/threed/artifacts/{artifact_id}")
+    async def get_threed_artifact(artifact_id: str):
+        artifact = threed.artifacts.get(artifact_id)
+        artifact["stats"] = threed.artifacts.stats(artifact_id)
+        return artifact
+
+    @app.get("/api/threed/artifacts/{artifact_id}/file")
+    async def get_threed_artifact_file(artifact_id: str):
+        artifact = threed.artifacts.get(artifact_id)
+        path = Path(artifact["file_path"])
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="artifact file not found")
+        return FileResponse(path)
+
+    @app.get("/api/threed/artifacts/{artifact_id}/compare")
+    async def compare_threed_artifacts(
+        artifact_id: str,
+        other_id: str = Query(...),
+    ):
+        return threed.artifacts.compare(artifact_id, other_id)
+
+    @app.post("/api/threed/export")
+    async def export_threed(body: ThreeDExportRequest):
+        return threed.export_artifact(body.artifact_id, body.format, body.settings)
+
+    @app.get("/api/blender/status")
+    async def blender_status():
+        return blender.status()
+
+    @app.post("/api/blender/path")
+    async def blender_set_path(body: BlenderPathRequest):
+        return blender.set_executable(body.executable)
+
+    @app.post("/api/blender/open")
+    async def blender_open(body: BlenderOpenRequest):
+        return blender.open_artifact(body.artifact_id, gui=body.gui)
+
+    @app.post("/api/blender/import")
+    async def blender_import(body: BlenderImportRequest):
+        return blender.reimport(
+            body.file_path,
+            body.character_id,
+            body.source_artifact_id,
+            body.generation_job_id,
+        )
+
+    @app.get("/api/blender/projects")
+    async def blender_projects(character_id: str | None = None):
+        return {"projects": blender.list_projects(character_id)}
+
+    @app.post("/api/blender/projects/{project_id}/backup")
+    async def blender_backup(project_id: str):
+        return blender.backup_project(project_id)
+
+    @app.get("/api/setup")
+    async def setup_status():
+        state = load_setup(config)
+        models = registry_payload(config)
+        missing = [item["id"] for item in models if not item["ready"]]
+        return {
+            "first_launch": not state["completed"],
+            "setup": state,
+            "models": models,
+            "missing_models": missing,
+        }
+
+    @app.post("/api/setup/complete")
+    async def setup_complete(body: SetupCompleteRequest):
+        return save_setup(
+            config,
+            {"completed": True, "skipped_download": body.skipped_download},
+        )
+
+    @app.get("/api/models/registry")
+    async def list_registry_models():
+        return {"models": registry_payload(config)}
+
+    @app.post("/api/models/{model_id}/download")
+    async def start_model_download(model_id: str, body: ModelDownloadRequest):
+        model = get_model(load_registry(config.registry_path), model_id)
+        # ライセンス未確認はジョブ開始前に拒否する。
+        ensure_download_allowed(
+            model,
+            DownloadConsent(
+                accept_license=body.accept_license,
+                allow_disabled=body.allow_disabled,
+            ),
+        )
+        job_id = f"dl_{uuid4().hex[:12]}"
+        download_jobs[job_id] = {
+            "job_id": job_id,
+            "model_id": model_id,
+            "status": "queued",
+            "error": None,
+            "files": [],
+        }
+
+        async def _run() -> None:
+            download_jobs[job_id]["status"] = "running"
+            try:
+                result = await asyncio.to_thread(
+                    download_model,
+                    model,
+                    config,
+                    DownloadConsent(
+                        accept_license=body.accept_license,
+                        allow_disabled=body.allow_disabled,
+                    ),
+                    variant_id=body.variant,
+                    force=body.force,
+                )
+                download_jobs[job_id]["status"] = "completed"
+                download_jobs[job_id]["files"] = [
+                    {"path": str(item.path), "skipped": item.skipped}
+                    for item in result.files
+                ]
+            except Exception as exc:
+                download_jobs[job_id]["status"] = "failed"
+                download_jobs[job_id]["error"] = str(exc)
+
+        asyncio.create_task(_run())
+        return download_jobs[job_id]
+
+    @app.get("/api/models/downloads/{job_id}")
+    async def get_model_download(job_id: str):
+        job = download_jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="download job not found")
+        return job
+
+    @app.get("/api/logs")
+    async def list_logs():
+        prompts = db.query(
+            "SELECT history_id, user_input, created_at FROM prompt_history ORDER BY created_at DESC LIMIT 50"
+        )
+        jobs = db.query(
+            "SELECT job_id, job_type, status, created_at FROM generation_jobs ORDER BY created_at DESC LIMIT 50"
+        )
+        threed_jobs = threed.list_jobs()[-50:]
+        return {
+            "prompts": prompts,
+            "image_jobs": jobs,
+            "threed_jobs": [
+                {
+                    "job_id": item["job_id"],
+                    "status": item["status"],
+                    "provider_id": item["provider_id"],
+                    "created_at": item["created_at"],
+                }
+                for item in threed_jobs
+            ],
+        }
+
+    return app

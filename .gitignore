@@ -1,0 +1,263 @@
+# ==========================================
+# ModelForge
+# Git Ignore
+# ==========================================
+
+
+# ==========================================
+# AI Models / Checkpoints
+# ==========================================
+
+# Model directories
+/models/
+/ModelForgeData/
+/llm/
+/checkpoints/
+/weights/
+/loras/
+/vae/
+/embeddings/
+/diffusion_models/
+/text_encoders/
+/controlnet/
+/upscale_models/
+/model_cache/
+/model_cache_*/
+/hf_cache/
+/huggingface_cache/
+
+# Model files
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.bin
+*.gguf
+*.ggml
+*.onnx
+*.engine
+*.plan
+*.trt
+*.tflite
+*.mlmodel
+
+# Additional model formats
+*.model
+*.weights
+*.pb
+*.h5
+*.keras
+*.msgpack
+*.gguf.tmp
+
+
+# ==========================================
+# Generated Assets
+# ==========================================
+
+/outputs/
+/output/
+/generated/
+/renders/
+/exports/
+/artifacts/
+/results/
+/previews/
+
+# Generated image files
+# 必要なサンプル画像を管理する場合は個別に例外指定すること
+# *.png
+# *.jpg
+# *.jpeg
+# *.webp
+
+# Generated video
+# *.mp4
+# *.webm
+# *.mov
+
+# Generated audio
+# *.wav
+# *.mp3
+# *.flac
+# *.ogg
+
+# 3D generated assets
+# 必要なサンプルファイルは個別に管理すること
+# *.glb
+# *.gltf
+# *.fbx
+
+
+# ==========================================
+# Local User Data
+# ==========================================
+
+/data/
+/userdata/
+/user_data/
+/projects_local/
+/workspace_local/
+
+
+# ==========================================
+# Cache
+# ==========================================
+
+.cache/
+cache/
+temp/
+tmp/
+logs/
+
+*.log
+*.tmp
+*.temp
+
+__pycache__/
+*.py[cod]
+*$py.class
+
+
+# ==========================================
+# Python
+# ==========================================
+
+.venv/
+venv/
+env/
+ENV/
+.python-version.local
+
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+
+.coverage
+.coverage.*
+htmlcov/
+
+pip-wheel-metadata/
+
+
+# ==========================================
+# Node.js
+# ==========================================
+
+node_modules/
+
+dist/
+build/
+.vite/
+.turbo/
+.npm/
+.parcel-cache/
+
+*.tsbuildinfo
+
+
+# ==========================================
+# IDE / Editor
+# ==========================================
+
+.vscode/
+.idea/
+
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+*.swp
+*.swo
+*~
+
+
+# ==========================================
+# Operating System
+# ==========================================
+
+.DS_Store
+.DS_Store?
+._*
+
+Thumbs.db
+ehthumbs.db
+desktop.ini
+
+
+# ==========================================
+# Secrets / Credentials
+# ==========================================
+
+.env
+.env.*
+!.env.example
+!.env.template
+
+*.pem
+*.key
+*.p12
+*.pfx
+
+secrets/
+credentials/
+
+
+# ==========================================
+# Blender
+# ==========================================
+
+*.blend1
+*.blend2
+*.blend@
+*.bphys
+
+# Blender temporary files
+.blender_cache/
+.blender_tmp/
+
+
+# ==========================================
+# Runtime / Sessions
+# ==========================================
+
+runtime/
+sessions/
+workers/tmp/
+
+*.pid
+*.sock
+
+
+# ==========================================
+# Local Config
+# ==========================================
+
+config.local.*
+settings.local.*
+local.config.*
+local.settings.*
+
+
+# ==========================================
+# Database
+# ==========================================
+
+# ローカル実行時に生成するDBのみ除外する
+# マイグレーション・初期化用SQL・スキーマ定義は管理する
+*.sqlite
+*.sqlite3
+*.db
+
+
+# ==========================================
+# Backup Files
+# ==========================================
+
+*.bak
+*.backup
+*.old
+*.orig

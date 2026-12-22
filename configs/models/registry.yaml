@@ -1,0 +1,154 @@
+# ModelForge モデルレジストリ
+# モデル本体は Git 管理しない。取得情報とライセンスだけを置く。
+# 仮登録: ユーザー指定の tencent/Hunyuan3D-2mv
+version: 1
+
+models:
+  - id: hunyuan3d-2mv
+    name: Hunyuan3D-2mv
+    category: 3d_generation
+    description: >
+      Hunyuan3D-2 からファインチューンされた多視点画像向け形状生成モデル。
+      公式用途は multiview controlled shape generation。
+    status: placeholder
+    enabled: false
+
+    source:
+      provider: huggingface
+      repository: tencent/Hunyuan3D-2mv
+      revision: 3a761b539b29fe4ff64714813aa9560fd66f5de0
+      url: https://huggingface.co/tencent/Hunyuan3D-2mv
+      github: https://github.com/Tencent-Hunyuan/Hunyuan3D-2
+
+    files:
+      - filename: hunyuan3d-dit-v2-mv/config.yaml
+        destination: models/hunyuan3d-2mv/hunyuan3d-dit-v2-mv/config.yaml
+        size_bytes: 1608
+        sha256: null
+        required: true
+      - filename: hunyuan3d-dit-v2-mv/model.fp16.safetensors
+        destination: models/hunyuan3d-2mv/hunyuan3d-dit-v2-mv/model.fp16.safetensors
+        size_bytes: 4928151562
+        sha256: d36f5881bcdc56726b73e517cd444c13c60732431622da7268145355c8d38e9c
+        required: true
+
+    variants:
+      - id: hunyuan3d-dit-v2-mv
+        description: Multiview Image to Shape Model
+        parameters: 1.1B
+        default: true
+      - id: hunyuan3d-dit-v2-mv-fast
+        description: Guidance Distillation Version
+        parameters: 1.1B
+        default: false
+        files:
+          - filename: hunyuan3d-dit-v2-mv-fast/config.yaml
+            destination: models/hunyuan3d-2mv/hunyuan3d-dit-v2-mv-fast/config.yaml
+            size_bytes: 1633
+            sha256: null
+          - filename: hunyuan3d-dit-v2-mv-fast/model.fp16.safetensors
+            destination: models/hunyuan3d-2mv/hunyuan3d-dit-v2-mv-fast/model.fp16.safetensors
+            size_bytes: 4930777530
+            sha256: dcd6e2716ff13f2de1e4480bcfe779f330f6494af6f1bedbd4f1e503f198e785
+      - id: hunyuan3d-dit-v2-mv-turbo
+        description: Step Distillation Version
+        parameters: 1.1B
+        default: false
+        files:
+          - filename: hunyuan3d-dit-v2-mv-turbo/config.yaml
+            destination: models/hunyuan3d-2mv/hunyuan3d-dit-v2-mv-turbo/config.yaml
+            size_bytes: 1667
+            sha256: null
+          - filename: hunyuan3d-dit-v2-mv-turbo/model.fp16.safetensors
+            destination: models/hunyuan3d-2mv/hunyuan3d-dit-v2-mv-turbo/model.fp16.safetensors
+            size_bytes: 4930777530
+            sha256: 172d7a989b99f66af760da0080d8c6f6350c72609536cf0c55b87a4afa574e45
+
+    download:
+      method: huggingface_hub
+      authentication_required: false
+      gated: false
+      resumable: true
+      auto_download: false
+
+    license:
+      identifier: tencent-hunyuan-community
+      name: Tencent Hunyuan 3D 2.0 Community License Agreement
+      url: https://huggingface.co/tencent/Hunyuan3D-2/blob/main/LICENSE
+      commercial_use: conditional
+      redistribution: conditional
+      territory_excludes:
+        - EU
+        - UK
+        - KR
+      notes:
+        - ライセンスは EU / UK / 韓国では適用されない
+        - 月間アクティブユーザーが 100 万を超える場合は Tencent への別許諾が必要
+        - 再配布時は本ライセンスの提示と NOTICE 条件がある
+        - 出力を他の AI モデル改善に使ってはならない
+        - Hugging Face 上で EU 向け extra gated 制限がある
+
+    requirements:
+      vram_gb: 6
+      ram_gb: null
+      notes:
+        - 公式 README は形状生成に 6 GB VRAM と記載している
+        - Hunyuan3D-2mv 単体の必要 RAM は公式未確認
+        - テクスチャ生成は別リポジトリの Hunyuan3D-2 Paint 系が必要で、本登録の対象外
+
+  - id: stable-fast-3d
+    name: Stable Fast 3D
+    category: 3d_generation
+    description: >
+      単一画像から UV 付きメッシュを再構成する補助モデル。
+      マルチビュー生成の代替ではない。
+    status: registered
+    enabled: false
+
+    source:
+      provider: huggingface
+      repository: stabilityai/stable-fast-3d
+      revision: f0c9a8ffd62cb1bbc8a7a53c9f87a0be1b6be778
+      url: https://huggingface.co/stabilityai/stable-fast-3d
+      github: https://github.com/Stability-AI/stable-fast-3d
+
+    files:
+      - filename: config.yaml
+        destination: models/stable-fast-3d/config.yaml
+        size_bytes: 2405
+        sha256: null
+        required: true
+      - filename: model.safetensors
+        destination: models/stable-fast-3d/model.safetensors
+        size_bytes: 4024289892
+        sha256: null
+        required: true
+
+    variants: []
+
+    download:
+      method: huggingface_hub
+      authentication_required: true
+      gated: true
+      resumable: true
+      auto_download: false
+
+    license:
+      identifier: stabilityai-community
+      name: Stability AI Community License
+      url: https://stability.ai/license
+      commercial_use: conditional
+      redistribution: conditional
+      territory_excludes: []
+      notes:
+        - 年商 100 万米ドル未満なら Community License の範囲で利用できる
+        - 年商 100 万米ドル以上の商用利用は Stability AI の Enterprise License が必要
+        - Hugging Face 上で gated のため取得前に利用条件への同意が必要
+        - チェックサムは公式 LFS 値が未確認のため null
+
+    requirements:
+      vram_gb: 6
+      ram_gb: null
+      notes:
+        - 公式 README は単一画像入力で約 6 GB VRAM と記載している
+        - RAM 要件は公式未確認

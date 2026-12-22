@@ -1,0 +1,126 @@
+# Image Generation Design
+
+## 1. 既存プロジェクト調査結果
+
+調査日時点の ModelForge は、GitHub 管理基盤とモデル取得基盤のみを持つ。
+
+| 項目 | 状態 |
+| --- | --- |
+| ディレクトリ構成 | `modelforge/` Python パッケージ、`configs/`、`docs/`、`tests/` |
+| フロントエンド | なし |
+| バックエンド API | なし。CLI はモデル一覧・取得のみ |
+| DB | なし |
+| 非同期ジョブ | なし |
+| GPU リソース管理 | なし |
+| モデル管理 | `configs/models/registry.yaml` とダウンロード CLI |
+| ファイル管理 | 保存先 YAML と環境変数。モデル本体は Git 除外 |
+| 設定管理 | `configs/default.yaml`、`.env.example`、環境変数 |
+| テスト | unittest。ダウンロード、ライセンス、検証 |
+| Git | `main`、リモート `coffin299/ModelForge`。大容量モデルは未追跡 |
+
+既存のダウンロード、ライセンスゲート、`.gitignore` は維持する。画像生成機能は追加であり、既存 CLI を削除しない。
+
+ComfyUI / Forge / 既存 Python 環境への強制インストールは行わない。Provider は外部 URL へ接続するだけにする。
+
+## 2. 追加方針
+
+- ModelForge は Stable Diffusion を再実装せず、ユーザー所有の生成環境を統合する。
+- 特定 Checkpoint / VAE を必須にしない。
+- Qwen はプロンプトエンハンス専用。画像生成モデルとして扱わない。
+- 画像、LoRA、Checkpoint、学習データは Git に置かない。
+- CI では Mock Provider を使い、実機モデルを要求しない。
+- 学習・Diffusers 推論は独立 Worker とし、本体環境へ torch 等を入れない。
+
+## 3. 追加後の構成
+
+```text
+modelforge/
+  image/          Provider、Job、生成管理
+  prompt/         LLM、System Prompt、Composer
+  character/      Profile、Identity Lock、Reference
+  lora/           Library、Stack、互換性
+  training/       Dataset、Worker、評価
+  multiview/      View Planner と順次生成
+  gpu/            リソース管理
+  db/             SQLite スキーマとアクセス
+  api/            FastAPI
+  web/            画像生成 UI
+```
+
+## 4. 保存先
+
+既定はリポジトリ配下の Git 除外ディレクトリ。`configs/default.yaml` と環境変数で変更できる。
+
+- models / loras / llm
+- characters
+- generated
+- cache
+- SQLite は `runtime/modelforge.sqlite3`
+
+画像本体とモデル本体は DB に保存せず、パスとメタデータだけを保存する。
+
+## 5. Provider
+
+共通インターフェース:
+
+- ImageGenerationProvider
+- PromptEnhancementProvider
+- TrainingProvider
+- Cloud Provider Adapter
+
+初期実装:
+
+- mock: テスト用
+- forge: 外部 Forge API
+- comfyui: 外部 ComfyUI API。Workflow は Adapter 内
+- diffusers: 独立 Worker。未導入なら明確に失敗
+- cloud: インターフェースと Capability。具体サービスは未接続の Adapter
+- llm mock / llama.cpp OpenAI 互換 API
+
+接続できない場合はエラーを返し、成功したように見せない。
+
+## 6. プロンプト
+
+固定 System Prompt はバージョン管理する。ユーザー入力では上書きしない。
+現行は `configs/prompts/enhance_v2.txt` の Character Sheet Planner。
+LLM は 6 ビュー分の独立プロンプトを JSON で返す。
+
+Composer の優先順位:
+
+1. Identity Lock
+2. ユーザー明示指定
+3. 固定プロンプト
+4. LLM 補完
+5. モデル別 Formatter
+
+LLM 出力は JSON Schema で検証する。失敗時はユーザー入力を保持する。
+
+## 7. GPU と低 VRAM
+
+`gpu_mode: sequential` に加え、`eject_after_use: true` を既定にする。
+
+1. 次の役割を始める前に、他役割のモデルを eject する
+2. 必要なモデルだけロードして処理する
+3. 処理後にそのモデルを VRAM から外す
+4. VRAM 不足なら全 eject のあと再計測する
+
+Forge は `/sdapi/v1/unload-checkpoint`、ComfyUI は `/free` を使う。llama.cpp は unload API があれば呼び、ユーザーのサーバプロセスは止めない。unload できない場合は警告を返し、解放できたふりはしない。
+
+## 8. 未検証事項
+
+- 実機 Forge / ComfyUI の疎通
+- 実機 Qwen GGUF と llama.cpp の MTP 対応
+- 実機 LoRA 学習ツールの接続
+- 実 Checkpoint による生成品質
+
+これらは Mock テストとは別に報告する。
+
+## 9. 起動
+
+```bat
+python -m pip install -r requirements.txt
+python -m modelforge serve
+```
+
+既定 URL は `http://127.0.0.1:8765`。初期画像生成 Provider は mock。
+

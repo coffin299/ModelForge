@@ -1,0 +1,169 @@
+"""生成ジョブの実行、履歴、結果保存。"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from modelforge.character.service import CharacterService
+from modelforge.config import AppConfig
+from modelforge.db.store import Database, new_id, utc_now
+from modelforge.errors import ProviderError
+from modelforge.gpu.manager import GpuResourceManager
+from modelforge.gpu.residency import ModelResidencyController
+from modelforge.image.jobs import JobScheduler
+from modelforge.image.router import ProviderRouter
+from modelforge.lora.service import LoraService
+from modelforge.prompt.composer import PromptComposer
+
+
+class GenerationManager:
+    """Provider、LoRA、Prompt を束ねて生成する。"""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        db: Database,
+        gpu: GpuResourceManager,
+        characters: CharacterService,
+        loras: LoraService,
+        residency: ModelResidencyController | None = None,
+    ) -> None:
+        self.config = config
+        self.db = db
+        self.gpu = gpu
+        self.characters = characters
+        self.loras = loras
+        self.router = ProviderRouter(config)
+        self.jobs = JobScheduler(db)
+        self.composer = PromptComposer()
+        # 共有されていなければ、この Manager 専用の常駐制御を作る。
+        self.residency = residency or ModelResidencyController(
+            gpu,
+            eject_after_use=config.image.eject_after_use,
+            settle_ms=config.image.vram_settle_ms,
+        )
+
+    async def generate_now(self, request: dict[str, Any]) -> dict[str, Any]:
+        provider_id = str(request.get("provider_id") or self.config.image.default_provider)
+        provider = self.router.create(provider_id)
+        # 後続の eject が同じ画像 Provider を外せるように記録する。
+        self.residency.last_provider_ids["image"] = provider_id
+        capabilities = await provider.get_capabilities()
+        prepared_loras = self.loras.prepare_stack(
+            list(request.get("lora_stack") or []),
+            capabilities,
+        )
+        identity_lock = {}
+        if request.get("character_id"):
+            identity_lock = self.characters.get_locks(str(request["character_id"]))
+        composed = self.composer.compose(
+            {
+                "llm_payload": request.get("llm_payload") or {},
+                "identity_lock": identity_lock,
+                "user_input": request.get("user_input") or request.get("positive_prompt") or "",
+                "fixed_positive": request.get("fixed_positive", ""),
+                "fixed_negative": request.get("fixed_negative", ""),
+                "user_negative": request.get("negative_prompt", ""),
+                "prompt_format": request.get("prompt_format", "hybrid"),
+                "auto_negative": request.get(
+                    "auto_negative",
+                    self.config.image.auto_negative,
+                ),
+                "view_id": request.get("view_id", "front"),
+                "trigger_words": prepared_loras["trigger_words"],
+            }
+        )
+        job_id = str(request.get("job_id") or new_id("job"))
+        if self.db.get_job(job_id) is None:
+            self.db.insert_job(job_id, "image", provider_id, request)
+        # 他役割のモデルを eject してから画像モデルを載せる。
+        await self.residency.prepare(
+            "image",
+            eject_after_use=request.get("eject_after_use"),
+        )
+        self.gpu.acquire("image")
+        eject_event = None
+        result: dict[str, Any] | None = None
+        try:
+            status = await provider.get_status()
+            if not status.get("available"):
+                raise ProviderError(
+                    status.get("detail") or f"Provider を利用できません: {provider_id}"
+                )
+            # 前回 eject 済みなら、ここで再ロードする。
+            await provider.load_model({"checkpoint": request.get("checkpoint")})
+            self.residency.remember("image", provider)
+            generate_request = dict(request)
+            generate_request.update(
+                {
+                    "job_id": job_id,
+                    "positive_prompt": request.get("positive_prompt")
+                    or composed["positive_prompt"],
+                    "negative_prompt": request.get("negative_prompt")
+                    or composed["negative_prompt"],
+                    "lora_stack": prepared_loras["lora_stack"],
+                }
+            )
+            # LoRA 適用失敗を握りつぶさない。Provider が失敗したら例外にする。
+            if prepared_loras["lora_stack"] and not capabilities.get("lora"):
+                raise ProviderError("LoRA を適用できない Provider です。")
+            result = await provider.generate(generate_request)
+            result_id = new_id("result")
+            metadata = {
+                "provider_id": provider_id,
+                "checkpoint": request.get("checkpoint"),
+                "vae": request.get("vae"),
+                "seed": result.get("seed", request.get("seed")),
+                "steps": request.get("steps"),
+                "cfg": request.get("cfg"),
+                "width": request.get("width"),
+                "height": request.get("height"),
+                "lora_stack": prepared_loras["lora_stack"],
+                "positive_prompt": generate_request["positive_prompt"],
+                "negative_prompt": generate_request["negative_prompt"],
+                "warnings": composed["warnings"] + prepared_loras["warnings"],
+            }
+            if result.get("image_path"):
+                self.db.execute(
+                    """
+                    INSERT INTO generation_results (
+                        result_id, job_id, image_path, metadata_json, approved, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        result_id,
+                        job_id,
+                        result["image_path"],
+                        json.dumps(metadata, ensure_ascii=False),
+                        None,
+                        utc_now(),
+                    ),
+                )
+            self.db.update_job(job_id, status=result.get("status", "completed"), progress=1.0)
+            result["result_id"] = result_id
+            result["metadata"] = metadata
+            return result
+        except Exception as exc:
+            self.db.update_job(job_id, status="failed", error_message=str(exc))
+            raise
+        finally:
+            # 使用後に画像モデルを VRAM から外し、次工程へ渡す。
+            eject_event = await self.residency.finish("image", provider)
+            self.gpu.release("image")
+            if result is not None:
+                result["residency"] = {
+                    "role": "image",
+                    "ejected": bool(eject_event and eject_event.get("ejected", True)),
+                    "event": eject_event,
+                }
+
+    def get_result(self, result_id: str) -> dict[str, Any] | None:
+        row = self.db.query_one(
+            "SELECT * FROM generation_results WHERE result_id = ?",
+            (result_id,),
+        )
+        if row is None:
+            return None
+        row["metadata"] = json.loads(row.pop("metadata_json"))
+        return row

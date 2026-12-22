@@ -1,0 +1,18 @@
+# 3D 生成 Provider。実モデルは独立 Worker でのみ実行する。
+version: 1
+
+providers:
+  - id: mock
+    type: mock
+    enabled: true
+    role: primary_test
+  - id: hunyuan3d-2mv
+    type: hunyuan3d
+    enabled: true
+    role: primary
+    model_id: hunyuan3d-2mv
+  - id: stable-fast-3d
+    type: sf3d
+    enabled: true
+    role: secondary
+    model_id: stable-fast-3d

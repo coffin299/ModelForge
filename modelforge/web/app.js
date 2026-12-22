@@ -1,0 +1,785 @@
+const state = {
+  page: "image",
+  characterId: null,
+  character: null,
+  loras: [],
+  selectedLoras: {},
+  result: null,
+  sessionId: null,
+  threedJob: null,
+  previewArtifactId: null,
+  blenderProjectId: null,
+  llmProvider: "mock",
+  results: [],
+};
+
+const VIEW_SLOTS = [
+  { keys: ["front"], label: "正面", input: "viewFront" },
+  { keys: ["front_three_quarter", "three_quarter"], label: "斜め前", input: "viewThreeQuarter" },
+  { keys: ["left_side", "left"], label: "左側面", input: "viewLeft" },
+  { keys: ["right_side", "right"], label: "右側面", input: "viewRight" },
+  { keys: ["back"], label: "背面", input: "viewBack" },
+  { keys: ["face_closeup", "face"], label: "顔アップ", input: "viewFace" },
+];
+
+function ejectAfterUse() {
+  const box = document.getElementById("ejectAfterUse");
+  return box ? box.checked : true;
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data.detail || data.error || "request failed");
+  }
+  return data;
+}
+
+function setPage(page) {
+  state.page = page;
+  document.querySelectorAll(".page").forEach((node) => {
+    node.classList.toggle("active", node.id === `page-${page}`);
+  });
+  document.querySelectorAll("#topTabs button, #sideNav button").forEach((node) => {
+    node.classList.toggle("active", node.dataset.page === page);
+  });
+}
+
+function selectedRadio(name, fallback) {
+  const checked = document.querySelector(`input[name="${name}"]:checked`);
+  return checked ? checked.value : fallback;
+}
+
+function applyResolution() {
+  const [width, height] = document.getElementById("resolution").value.split("x");
+  document.getElementById("width").value = width;
+  document.getElementById("height").value = height;
+}
+
+function syncSelectValue(selectId, inputId) {
+  const select = document.getElementById(selectId);
+  const input = document.getElementById(inputId);
+  input.value = select.value || "";
+}
+
+async function refreshGpuStatus() {
+  const status = await api("/api/gpu/status");
+  const gpu = status.gpu || status;
+  document.getElementById("gpuStatus").textContent = JSON.stringify(status, null, 2);
+  document.getElementById("gpuName").textContent = gpu.name || "GPU 不明";
+  const util = gpu.util_percent;
+  document.getElementById("gpuUtil").textContent = util == null ? "--" : `${util}%`;
+  document.getElementById("gpuUtilBar").style.width = `${util || 0}%`;
+  if (gpu.total_mb && gpu.used_mb != null) {
+    const usedGb = (gpu.used_mb / 1024).toFixed(1);
+    const totalGb = (gpu.total_mb / 1024).toFixed(0);
+    document.getElementById("gpuVram").textContent = `${usedGb} / ${totalGb} GB`;
+    document.getElementById("gpuVramBar").style.width = `${Math.min(100, (gpu.used_mb / gpu.total_mb) * 100)}%`;
+  } else {
+    document.getElementById("gpuVram").textContent = "不明";
+  }
+}
+
+async function refreshLlmStatus() {
+  try {
+    const status = await api("/api/llm/status");
+    if (status.available) {
+      state.llmProvider = "llama_cpp";
+      document.getElementById("llmStatus").textContent = "Qwen3.5 9B 稼働中";
+    } else {
+      state.llmProvider = "mock";
+      document.getElementById("llmStatus").textContent = "LLM 未接続 / mock を使用";
+    }
+  } catch (error) {
+    state.llmProvider = "mock";
+    document.getElementById("llmStatus").textContent = String(error);
+  }
+}
+
+async function loadCharacters() {
+  const data = await api("/api/characters");
+  const select = document.getElementById("characterSelect");
+  select.innerHTML = `<option value="">キャラクターを選択</option>`;
+  for (const item of data.characters || []) {
+    const option = document.createElement("option");
+    option.value = item.character_id;
+    option.textContent = item.name;
+    select.appendChild(option);
+  }
+  if (state.characterId) select.value = state.characterId;
+}
+
+function renderCharacterAvatar(refs) {
+  const avatar = document.getElementById("characterAvatar");
+  const front = findReference(refs || [], ["front", "face_closeup", "face"]);
+  // 正面参照があればアバターに使い、なければ未選択表示へ戻す。
+  if (front) {
+    avatar.innerHTML = `<img src="/api/references/${front.reference_id}/file" alt="character">`;
+    return;
+  }
+  avatar.textContent = state.character ? (state.character.name || "?").slice(0, 2) : "未選択";
+}
+
+async function loadCharacter(characterId) {
+  if (!characterId) {
+    state.characterId = null;
+    state.character = null;
+    renderReferences([]);
+    renderCharacterAvatar([]);
+    return;
+  }
+  state.characterId = characterId;
+  state.character = await api(`/api/characters/${characterId}`);
+  renderReferences(state.character.reference_images || []);
+  renderCharacterAvatar(state.character.reference_images || []);
+  fillViewsFromReferences(state.character.reference_images || []);
+}
+
+function findReference(refs, keys) {
+  return refs.find((item) => keys.includes(item.view_id)) || null;
+}
+
+function renderReferences(refs) {
+  const root = document.getElementById("referenceThumbs");
+  root.innerHTML = "";
+  for (const slot of VIEW_SLOTS) {
+    const ref = findReference(refs, slot.keys);
+    const card = document.createElement("div");
+    card.className = "thumb";
+    card.title = slot.label;
+    if (ref) {
+      card.innerHTML = `<img src="/api/references/${ref.reference_id}/file" alt="${slot.label}"><span class="check">✓</span>`;
+    } else {
+      card.innerHTML = `<div class="muted" style="padding:8px">${slot.label}</div>`;
+    }
+    root.appendChild(card);
+  }
+}
+
+function fillViewsFromReferences(refs) {
+  for (const slot of VIEW_SLOTS) {
+    const ref = findReference(refs, slot.keys);
+    if (ref) document.getElementById(slot.input).value = ref.image_path;
+  }
+}
+
+async function loadModels() {
+  const scanned = await api("/api/image/models/scan", {
+    method: "POST",
+    body: JSON.stringify({ directories: [], compute_hash: false }),
+  });
+  const providerId = document.getElementById("provider").value;
+  let remote = [];
+  try {
+    remote = (await api(`/api/image/providers/${providerId}/models`)).models || [];
+  } catch (error) {
+    remote = [];
+  }
+  const checkpoints = [];
+  const vaes = [];
+  for (const item of scanned.models || []) {
+    if (item.model_type === "vae") vaes.push(item.name || item.file_path);
+    else checkpoints.push(item.name || item.file_path);
+  }
+  for (const item of remote) {
+    checkpoints.push(item.name || item.model_id);
+  }
+  fillSelect("checkpointSelect", checkpoints, "未指定");
+  fillSelect("vaeSelect", vaes, "未指定");
+  syncSelectValue("checkpointSelect", "checkpoint");
+  syncSelectValue("vaeSelect", "vae");
+}
+
+function fillSelect(id, values, emptyLabel) {
+  const select = document.getElementById(id);
+  const unique = [...new Set(values.filter(Boolean))];
+  select.innerHTML = `<option value="">${emptyLabel}</option>`;
+  for (const value of unique) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = value;
+    select.appendChild(option);
+  }
+}
+
+async function loadLoras() {
+  const data = await api("/api/loras");
+  state.loras = data.loras || [];
+  const root = document.getElementById("loraList");
+  root.innerHTML = "";
+  if (!state.loras.length) {
+    root.innerHTML = `<p class="muted">登録済み LoRA はありません。</p>`;
+    return;
+  }
+  for (const lora of state.loras) {
+    if (!state.selectedLoras[lora.lora_id]) {
+      state.selectedLoras[lora.lora_id] = {
+        enabled: false,
+        weight: Number(lora.default_weight || 0.8),
+      };
+    }
+    const current = state.selectedLoras[lora.lora_id];
+    const row = document.createElement("div");
+    row.className = "lora-item";
+    row.innerHTML = `
+      <span>▾</span>
+      <strong>${lora.name}</strong>
+      <input type="range" min="0" max="1.5" step="0.05" value="${current.weight}">
+      <span>${Number(current.weight).toFixed(2)}</span>
+      <button class="switch ${current.enabled ? "on" : ""}" type="button"></button>
+    `;
+    const range = row.querySelector("input");
+    const value = row.querySelector("span:nth-of-type(2)");
+    const toggle = row.querySelector(".switch");
+    range.oninput = () => {
+      current.weight = Number(range.value);
+      value.textContent = current.weight.toFixed(2);
+      document.getElementById("loraWeight").value = String(current.weight);
+    };
+    toggle.onclick = () => {
+      current.enabled = !current.enabled;
+      toggle.classList.toggle("on", current.enabled);
+    };
+    root.appendChild(row);
+  }
+}
+
+function currentLoraStack() {
+  return Object.entries(state.selectedLoras)
+    .filter(([, item]) => item.enabled)
+    .map(([lora_id, item]) => ({ lora_id, enabled: true, weight: item.weight }));
+}
+
+async function loadPreview(artifactId) {
+  state.previewArtifactId = artifactId;
+  const stats = await api(`/api/threed/artifacts/${artifactId}`);
+  document.getElementById("meshStats").textContent = JSON.stringify(stats.stats, null, 2);
+  document.getElementById("preview").classList.add("hidden");
+  const viewer = document.getElementById("viewer");
+  viewer.classList.remove("hidden");
+  viewer.innerHTML = "";
+  try {
+    const THREE = await import("three");
+    const { OrbitControls } = await import("three/addons/controls/OrbitControls.js");
+    const { GLTFLoader } = await import("three/addons/loaders/GLTFLoader.js");
+    const width = viewer.clientWidth || 640;
+    const height = viewer.clientHeight || 460;
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xece7e0);
+    const camera = new THREE.PerspectiveCamera(50, width / height, 0.01, 100);
+    camera.position.set(1.6, 1.2, 1.8);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    // プレビュー枠の実寸に合わせて描画する。
+    renderer.setSize(width, height);
+    viewer.appendChild(renderer.domElement);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.9));
+    const light = new THREE.DirectionalLight(0xffffff, 0.8);
+    light.position.set(2, 3, 4);
+    scene.add(light);
+    scene.add(new THREE.GridHelper(4, 8, 0xcfc6bb, 0xddd6cc));
+    const loader = new GLTFLoader();
+    loader.load(`/api/threed/artifacts/${artifactId}/file`, (gltf) => {
+      scene.add(gltf.scene);
+    });
+    const tick = () => {
+      controls.update();
+      renderer.render(scene, camera);
+      requestAnimationFrame(tick);
+    };
+    tick();
+  } catch (error) {
+    viewer.textContent = `3D Viewer を読み込めませんでした: ${error}`;
+  }
+}
+
+function showImagePreview(resultId) {
+  const preview = document.getElementById("preview");
+  document.getElementById("viewer").classList.add("hidden");
+  preview.classList.remove("hidden");
+  preview.src = `/api/image/results/${resultId}/file`;
+}
+
+async function refreshResults() {
+  const data = await api("/api/image/results");
+  state.results = data.results || [];
+  const strip = document.getElementById("previewStrip");
+  strip.innerHTML = "";
+  for (const item of state.results.slice(0, 6)) {
+    const button = document.createElement("button");
+    button.innerHTML = `<img src="/api/image/results/${item.result_id}/file" alt="result">`;
+    button.onclick = () => showImagePreview(item.result_id);
+    strip.appendChild(button);
+  }
+}
+
+function collectViews() {
+  const views = {};
+  const mapping = {
+    front: "viewFront",
+    left: "viewLeft",
+    right: "viewRight",
+    back: "viewBack",
+    three_quarter: "viewThreeQuarter",
+    face: "viewFace",
+  };
+  for (const [key, id] of Object.entries(mapping)) {
+    const value = document.getElementById(id).value.trim();
+    if (value) views[key] = value;
+  }
+  return views;
+}
+
+function currentGlbArtifact() {
+  const artifacts = (state.threedJob && state.threedJob.artifacts) || [];
+  return artifacts.find((item) => item.artifact_type === "glb") || artifacts[0] || null;
+}
+
+async function refreshBlenderStatus() {
+  const status = await api("/api/blender/status");
+  document.getElementById("blenderStatus").textContent = JSON.stringify(status, null, 2);
+}
+
+async function refreshLogs() {
+  const logs = await api("/api/logs");
+  document.getElementById("logOut").textContent = JSON.stringify(logs, null, 2);
+}
+
+async function renderDownloadList() {
+  const setup = await api("/api/setup");
+  const list = document.getElementById("downloadList");
+  const settings = document.getElementById("settingsModels");
+  const html = (setup.models || []).map((model) => `
+    <label class="card" style="display:block;margin-bottom:8px">
+      <input type="checkbox" class="download-model" value="${model.id}" ${model.ready ? "" : "checked"}>
+      <strong>${model.name}</strong>
+      <div class="muted">${model.ready ? "取得済み" : "未取得"} / ${model.license.name}</div>
+      <div class="muted">${(model.license.notes || []).join(" / ")}</div>
+    </label>
+  `).join("");
+  list.innerHTML = html || "<p>登録モデルはありません。</p>";
+  settings.innerHTML = html || "<p>登録モデルはありません。</p>";
+  return setup;
+}
+
+async function maybeOpenFirstLaunch() {
+  const setup = await renderDownloadList();
+  if (setup.first_launch) {
+    document.getElementById("downloadModal").classList.add("open");
+  }
+}
+
+async function pollDownload(jobId) {
+  for (let i = 0; i < 3600; i += 1) {
+    const job = await api(`/api/models/downloads/${jobId}`);
+    document.getElementById("downloadStatus").textContent = JSON.stringify(job, null, 2);
+    if (job.status === "completed" || job.status === "failed") return job;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Error("ダウンロードの待機がタイムアウトしました。");
+}
+
+document.querySelectorAll("#topTabs button, #sideNav button").forEach((button) => {
+  button.onclick = () => setPage(button.dataset.page);
+});
+
+document.getElementById("modePills").onclick = (event) => {
+  const button = event.target.closest("[data-mode]");
+  if (!button) return;
+  document.querySelectorAll("#modePills .pill").forEach((node) => node.classList.remove("active"));
+  button.classList.add("active");
+  document.getElementById("mode").value = button.dataset.mode;
+};
+
+document.querySelectorAll('input[name="enhanceMode"]').forEach((node) => {
+  node.onchange = () => {
+    document.getElementById("enhanceMode").value = selectedRadio("enhanceMode", "balanced");
+  };
+});
+document.querySelectorAll('input[name="promptFormat"]').forEach((node) => {
+  node.onchange = () => {
+    document.getElementById("promptFormat").value = selectedRadio("promptFormat", "danbooru");
+  };
+});
+
+document.getElementById("resolution").onchange = applyResolution;
+document.getElementById("checkpointSelect").onchange = () => syncSelectValue("checkpointSelect", "checkpoint");
+document.getElementById("vaeSelect").onchange = () => syncSelectValue("vaeSelect", "vae");
+document.getElementById("provider").onchange = () => loadModels().catch(() => {});
+document.getElementById("characterSelect").onchange = (event) => loadCharacter(event.target.value);
+document.getElementById("openCharacterDetail").onclick = () => setPage("character");
+document.getElementById("openLoraPage").onclick = () => setPage("lora");
+document.getElementById("refreshRefs").onclick = () => loadCharacter(state.characterId);
+document.getElementById("nextBtn").onclick = () => setPage("threed");
+
+document.getElementById("previewTabs").onclick = (event) => {
+  const button = event.target.closest("[data-preview]");
+  if (!button) return;
+  document.querySelectorAll("#previewTabs button").forEach((node) => node.classList.remove("active"));
+  button.classList.add("active");
+  const meshStats = document.getElementById("meshStats");
+  // メッシュ情報タブのときだけ検査結果を出す。
+  meshStats.classList.toggle("hidden", button.dataset.preview !== "mesh");
+  if (button.dataset.preview === "mesh" && state.previewArtifactId) {
+    api(`/api/threed/artifacts/${state.previewArtifactId}`).then((stats) => {
+      meshStats.textContent = JSON.stringify(stats.stats, null, 2);
+    });
+  }
+};
+
+document.getElementById("createCharacter").onclick = async () => {
+  const name = document.getElementById("characterName").value || "Character";
+  const created = await api("/api/characters", {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
+  state.characterId = created.character_id;
+  document.getElementById("characterOut").textContent = JSON.stringify(created, null, 2);
+  await loadCharacters();
+  await loadCharacter(created.character_id);
+};
+
+document.getElementById("saveLock").onclick = async () => {
+  if (!state.characterId) return;
+  const saved = await api(`/api/characters/${state.characterId}/identity-lock`, {
+    method: "POST",
+    body: JSON.stringify({
+      locks: {
+        hair_color: document.getElementById("hairColor").value,
+        eye_color: document.getElementById("eyeColor").value,
+        outfit: document.getElementById("outfit").value,
+      },
+    }),
+  });
+  document.getElementById("characterOut").textContent = JSON.stringify(saved, null, 2);
+};
+
+document.getElementById("enhanceBtn").onclick = async () => {
+  try {
+    document.getElementById("enhanceMode").value = selectedRadio("enhanceMode", "balanced");
+    document.getElementById("promptFormat").value = selectedRadio("promptFormat", "danbooru");
+    const data = await api("/api/prompt/enhance", {
+      method: "POST",
+      body: JSON.stringify({
+        user_input: document.getElementById("userInput").value,
+        mode: document.getElementById("enhanceMode").value,
+        prompt_format: document.getElementById("promptFormat").value,
+        character_id: state.characterId,
+        provider_id: state.llmProvider,
+        auto_negative: document.getElementById("autoNegative").checked,
+        eject_after_use: ejectAfterUse(),
+      }),
+    });
+    document.getElementById("positive").value = data.composed.positive_prompt;
+    if (document.getElementById("autoNegative").checked) {
+      document.getElementById("negative").value = data.composed.negative_prompt;
+    }
+    await refreshGpuStatus();
+  } catch (error) {
+    document.getElementById("llmStatus").textContent = String(error);
+  }
+};
+
+document.getElementById("registerLora").onclick = async () => {
+  const registered = await api("/api/loras", {
+    method: "POST",
+    body: JSON.stringify({
+      file_path: document.getElementById("loraPath").value,
+      weight: Number(document.getElementById("loraWeight").value || 0.8),
+    }),
+  });
+  document.getElementById("loraOut").textContent = JSON.stringify(registered, null, 2);
+  await loadLoras();
+};
+
+document.getElementById("scanLora").onclick = async () => {
+  const scanned = await api("/api/loras/scan", { method: "POST" });
+  document.getElementById("loraOut").textContent = JSON.stringify(scanned, null, 2);
+  await loadLoras();
+};
+
+document.getElementById("generateBtn").onclick = async () => {
+  applyResolution();
+  syncSelectValue("checkpointSelect", "checkpoint");
+  syncSelectValue("vaeSelect", "vae");
+  try {
+    const result = await api("/api/image/generate", {
+      method: "POST",
+      body: JSON.stringify({
+        provider_id: document.getElementById("provider").value,
+        checkpoint: document.getElementById("checkpoint").value || null,
+        vae: document.getElementById("vae").value || null,
+        positive_prompt: document.getElementById("positive").value,
+        negative_prompt: document.getElementById("negative").value,
+        user_input: document.getElementById("userInput").value,
+        width: Number(document.getElementById("width").value),
+        height: Number(document.getElementById("height").value),
+        steps: Number(document.getElementById("steps").value),
+        cfg: Number(document.getElementById("cfg").value),
+        seed: Number(document.getElementById("seed").value),
+        sampler: document.getElementById("sampler").value,
+        character_id: state.characterId,
+        lora_stack: currentLoraStack(),
+        prompt_format: document.getElementById("promptFormat").value,
+        eject_after_use: ejectAfterUse(),
+      }),
+    });
+    state.result = result;
+    document.getElementById("progress").textContent = result.status;
+    document.getElementById("resultMeta").textContent = JSON.stringify(result.metadata, null, 2);
+    document.getElementById("resultNote").textContent = "3Dモデルの生成が完了する前の画像結果です。";
+    if (result.result_id) showImagePreview(result.result_id);
+    await refreshResults();
+    await refreshGpuStatus();
+  } catch (error) {
+    document.getElementById("progress").textContent = String(error);
+  }
+};
+
+document.getElementById("multiviewBtn").onclick = async () => {
+  const session = await api("/api/multiview/sessions", {
+    method: "POST",
+    body: JSON.stringify({ character_id: state.characterId }),
+  });
+  state.sessionId = session.session_id;
+  const generated = await api(`/api/multiview/sessions/${state.sessionId}/generate`, {
+    method: "POST",
+    body: JSON.stringify({
+      provider_id: document.getElementById("provider").value,
+      positive_prompt: document.getElementById("positive").value,
+      negative_prompt: document.getElementById("negative").value,
+      character_id: state.characterId,
+      eject_after_use: ejectAfterUse(),
+    }),
+  });
+  state.result = generated.generation;
+  document.getElementById("progress").textContent = generated.view.view_id;
+  if (generated.generation && generated.generation.result_id) {
+    showImagePreview(generated.generation.result_id);
+  }
+};
+
+document.getElementById("approveBtn").onclick = async () => {
+  if (!state.characterId || !state.result || !state.result.image_path) return;
+  await api(`/api/characters/${state.characterId}/references`, {
+    method: "POST",
+    body: JSON.stringify({
+      image_path: state.result.image_path,
+      view_id: "front",
+      approved: true,
+    }),
+  });
+  await loadCharacter(state.characterId);
+};
+
+document.getElementById("prepare3dBtn").onclick = async () => {
+  try {
+    const report = await api("/api/threed/inputs/prepare", {
+      method: "POST",
+      body: JSON.stringify({
+        character_id: state.characterId,
+        views: collectViews(),
+      }),
+    });
+    document.getElementById("inputReport").textContent = JSON.stringify(report, null, 2);
+  } catch (error) {
+    document.getElementById("inputReport").textContent = String(error);
+  }
+};
+
+document.getElementById("generate3dBtn").onclick = async () => {
+  try {
+    const job = await api("/api/threed/jobs", {
+      method: "POST",
+      body: JSON.stringify({
+        character_id: state.characterId,
+        provider_id: document.getElementById("threedProvider").value,
+        views: collectViews(),
+        eject_after_use: ejectAfterUse(),
+      }),
+    });
+    state.threedJob = job;
+    document.getElementById("threedProgress").textContent = JSON.stringify({
+      job_id: job.job_id,
+      status: job.status,
+      review_status: job.review_status,
+      progress: job.progress,
+    }, null, 2);
+    document.getElementById("resultNote").textContent = "3Dモデルの生成が完了しました！";
+    const glb = currentGlbArtifact();
+    if (glb) await loadPreview(glb.artifact_id);
+    await refreshGpuStatus();
+    setPage("image");
+  } catch (error) {
+    document.getElementById("threedProgress").textContent = String(error);
+  }
+};
+
+document.getElementById("cancel3dBtn").onclick = async () => {
+  if (!state.threedJob) return;
+  const job = await api(`/api/threed/jobs/${state.threedJob.job_id}/cancel`, { method: "POST" });
+  document.getElementById("threedProgress").textContent = JSON.stringify(job, null, 2);
+};
+
+document.getElementById("approve3dBtn").onclick = async () => {
+  if (!state.threedJob) return;
+  state.threedJob = await api(`/api/threed/jobs/${state.threedJob.job_id}/review`, {
+    method: "POST",
+    body: JSON.stringify({ action: "approve" }),
+  });
+};
+
+document.getElementById("reject3dBtn").onclick = async () => {
+  if (!state.threedJob) return;
+  state.threedJob = await api(`/api/threed/jobs/${state.threedJob.job_id}/review`, {
+    method: "POST",
+    body: JSON.stringify({ action: "reject" }),
+  });
+};
+
+document.getElementById("regen3dBtn").onclick = async () => {
+  if (!state.threedJob) return;
+  state.threedJob = await api(`/api/threed/jobs/${state.threedJob.job_id}/retry`, { method: "POST" });
+  const glb = currentGlbArtifact();
+  if (glb) await loadPreview(glb.artifact_id);
+};
+
+async function exportCurrent(format) {
+  const artifact = currentGlbArtifact();
+  if (!artifact) return;
+  const exported = await api("/api/threed/export", {
+    method: "POST",
+    body: JSON.stringify({ artifact_id: artifact.artifact_id, format }),
+  });
+  document.getElementById("meshStats").textContent = JSON.stringify(exported, null, 2);
+}
+
+document.getElementById("exportBtn").onclick = async () => {
+  try {
+    await exportCurrent(document.getElementById("exportFormat").value);
+  } catch (error) {
+    document.getElementById("meshStats").textContent = String(error);
+  }
+};
+document.getElementById("exportFbxBtn").onclick = () => exportCurrent("fbx");
+document.getElementById("exportGlbBtn").onclick = () => exportCurrent("glb");
+
+document.getElementById("openBlenderBtn").onclick = async () => {
+  try {
+    const artifacts = (state.threedJob && state.threedJob.artifacts) || [];
+    const target = artifacts.find((item) => item.artifact_type === "fbx") || currentGlbArtifact();
+    if (!target) return;
+    const opened = await api("/api/blender/open", {
+      method: "POST",
+      body: JSON.stringify({ artifact_id: target.artifact_id, gui: true }),
+    });
+    state.blenderProjectId = opened.project_id;
+    document.getElementById("blenderOut").textContent = JSON.stringify(opened, null, 2);
+    setPage("blender");
+  } catch (error) {
+    document.getElementById("blenderOut").textContent = String(error);
+  }
+};
+
+document.getElementById("saveBlenderPath").onclick = async () => {
+  const status = await api("/api/blender/path", {
+    method: "POST",
+    body: JSON.stringify({ executable: document.getElementById("blenderPath").value }),
+  });
+  document.getElementById("blenderStatus").textContent = JSON.stringify(status, null, 2);
+};
+
+document.getElementById("reimportBtn").onclick = async () => {
+  const artifact = currentGlbArtifact();
+  const imported = await api("/api/blender/import", {
+    method: "POST",
+    body: JSON.stringify({
+      file_path: document.getElementById("reimportPath").value,
+      character_id: state.characterId,
+      source_artifact_id: artifact ? artifact.artifact_id : null,
+      generation_job_id: state.threedJob ? state.threedJob.job_id : null,
+    }),
+  });
+  document.getElementById("blenderOut").textContent = JSON.stringify(imported, null, 2);
+};
+
+document.getElementById("backupBlendBtn").onclick = async () => {
+  if (!state.blenderProjectId) return;
+  const backup = await api(`/api/blender/projects/${state.blenderProjectId}/backup`, {
+    method: "POST",
+  });
+  document.getElementById("blenderOut").textContent = JSON.stringify(backup, null, 2);
+};
+
+document.getElementById("refreshGpuBtn").onclick = () => refreshGpuStatus();
+document.getElementById("ejectGpuBtn").onclick = async () => {
+  const result = await api("/api/gpu/eject", { method: "POST" });
+  document.getElementById("gpuStatus").textContent = JSON.stringify(result, null, 2);
+  await refreshGpuStatus();
+};
+document.getElementById("refreshLogs").onclick = () => refreshLogs();
+document.getElementById("openDownloadBtn").onclick = async () => {
+  await renderDownloadList();
+  document.getElementById("downloadModal").classList.add("open");
+};
+
+document.getElementById("skipDownloadBtn").onclick = async () => {
+  await api("/api/setup/complete", {
+    method: "POST",
+    body: JSON.stringify({ skipped_download: true }),
+  });
+  document.getElementById("downloadModal").classList.remove("open");
+};
+
+document.getElementById("startDownloadBtn").onclick = async () => {
+  if (!document.getElementById("acceptLicense").checked) {
+    document.getElementById("downloadStatus").textContent = "ライセンス確認に同意してください。";
+    return;
+  }
+  const selected = [...document.querySelectorAll("#downloadList .download-model:checked")].map((node) => node.value);
+  if (!selected.length) {
+    document.getElementById("downloadStatus").textContent = "取得するモデルを選んでください。";
+    return;
+  }
+  try {
+    for (const modelId of selected) {
+      const job = await api(`/api/models/${modelId}/download`, {
+        method: "POST",
+        body: JSON.stringify({
+          accept_license: true,
+          allow_disabled: document.getElementById("allowDisabled").checked,
+        }),
+      });
+      const finished = await pollDownload(job.job_id);
+      if (finished.status !== "completed") {
+        throw new Error(finished.error || "download failed");
+      }
+    }
+    await api("/api/setup/complete", {
+      method: "POST",
+      body: JSON.stringify({ skipped_download: false }),
+    });
+    await renderDownloadList();
+  } catch (error) {
+    document.getElementById("downloadStatus").textContent = String(error);
+  }
+};
+
+applyResolution();
+renderReferences([]);
+Promise.all([
+  refreshGpuStatus(),
+  refreshLlmStatus(),
+  loadCharacters(),
+  loadModels(),
+  loadLoras(),
+  refreshResults(),
+  refreshBlenderStatus(),
+  maybeOpenFirstLaunch(),
+]).catch((error) => {
+  document.getElementById("gpuName").textContent = String(error);
+});

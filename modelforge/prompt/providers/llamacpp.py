@@ -1,0 +1,164 @@
+"""llama.cpp の OpenAI 互換 API へ接続する。"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import requests
+
+from modelforge.errors import ProviderError
+from modelforge.prompt.providers.base import PromptEnhancementProvider
+
+
+class LlamaCppPromptProvider(PromptEnhancementProvider):
+    """ローカル OpenAI 互換 API を使う。Qwen を画像生成には使わない。"""
+
+    provider_id = "llama_cpp"
+
+    def __init__(
+        self,
+        base_url: str,
+        model_name: str,
+        timeout_seconds: int = 120,
+        model_path: str | None = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.model_name = model_name
+        self.timeout_seconds = timeout_seconds
+        self.model_path = model_path
+        self.loaded = False
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        api_key = os.environ.get("MODELFORGE_LLM_API_KEY", "").strip()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        return headers
+
+    def inspect_model_file(self) -> dict[str, Any]:
+        """指定パスの GGUF 有無だけ確認する。MTP 対応は未検証なら unknown。"""
+        if not self.model_path:
+            return {"model_path": None, "exists": False, "architecture": "unknown"}
+        path = Path(self.model_path)
+        return {
+            "model_path": str(path),
+            "exists": path.is_file(),
+            "suffix": path.suffix.lower(),
+            "architecture": "unknown",
+            "mtp_supported": "unknown",
+        }
+
+    async def get_status(self) -> dict[str, Any]:
+        try:
+            response = requests.get(
+                f"{self.base_url}/models",
+                headers=self._headers(),
+                timeout=self.timeout_seconds,
+            )
+            available = response.status_code < 500
+        except requests.RequestException:
+            available = False
+        return {
+            "provider_id": self.provider_id,
+            "available": available,
+            "loaded": self.loaded,
+            "model": self.inspect_model_file(),
+        }
+
+    async def load_model(self, config: dict[str, Any]) -> dict[str, Any]:
+        # 実ロードは llama.cpp サーバ側の責務。ここでは接続確認だけ行う。
+        status = await self.get_status()
+        if not status["available"]:
+            raise ProviderError("llama.cpp サーバに接続できません。")
+        self.loaded = True
+        return status
+
+    async def unload_model(self) -> dict[str, Any]:
+        """llama.cpp 側へ unload を依頼する。ユーザーのサーバプロセスは止めない。"""
+        # まずローカルのロード状態を落とす。
+        self.loaded = False
+        warnings: list[str] = []
+        # サーバが落ちているなら、こちらが保持している VRAM は無い。
+        try:
+            probe = requests.get(
+                f"{self.base_url}/models",
+                headers=self._headers(),
+                timeout=2,
+            )
+            reachable = probe.status_code < 500
+        except requests.RequestException:
+            reachable = False
+        if not reachable:
+            return {
+                "loaded": False,
+                "ejected": True,
+                "detail": "llama.cpp サーバに接続できないため、常駐なしとして扱います。",
+            }
+        # ユーザー指定の unload URL があれば最優先する。
+        custom_url = os.environ.get("MODELFORGE_LLM_UNLOAD_URL", "").strip()
+        # OpenAI 互換 URL からサーバ原点を求める。
+        parsed = urlparse(self.base_url)
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        candidates = []
+        if custom_url:
+            candidates.append(custom_url)
+        # 新しい llama.cpp router と llama-swap 系の候補。
+        candidates.extend(
+            [
+                f"{origin}/models/unload",
+                f"{origin}/unload",
+            ]
+        )
+        for url in candidates:
+            try:
+                response = requests.post(
+                    url,
+                    headers=self._headers(),
+                    json={"model": self.model_name},
+                    timeout=3,
+                )
+                # 成功応答なら VRAM 解放を依頼できたとみなす。
+                if response.status_code < 400:
+                    return {
+                        "loaded": False,
+                        "ejected": True,
+                        "endpoint": url,
+                    }
+                warnings.append(f"{url} -> HTTP {response.status_code}")
+            except requests.RequestException as exc:
+                warnings.append(f"{url} -> {exc}")
+        # unload API が無い場合、モデルはサーバ側に残る。成功したふりはしない。
+        return {
+            "loaded": False,
+            "ejected": False,
+            "warning": (
+                "llama.cpp の unload API を確認できませんでした。"
+                " サーバがモデルを保持したままの可能性があります。"
+            ),
+            "attempts": warnings,
+        }
+
+    async def enhance(self, request: dict[str, Any]) -> str:
+        payload = {
+            "model": self.model_name,
+            "temperature": 0.2,
+            "messages": [
+                {"role": "system", "content": request["system_prompt"]},
+                {"role": "user", "content": request["user_prompt"]},
+            ],
+        }
+        try:
+            response = requests.post(
+                f"{self.base_url}/chat/completions",
+                headers=self._headers(),
+                json=payload,
+                timeout=self.timeout_seconds,
+            )
+            response.raise_for_status()
+            data = response.json()
+            return str(data["choices"][0]["message"]["content"])
+        except (requests.RequestException, KeyError, IndexError, TypeError) as exc:
+            raise ProviderError("LLM プロンプトエンハンスに失敗しました。") from exc
