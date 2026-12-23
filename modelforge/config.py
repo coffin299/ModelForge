@@ -47,6 +47,8 @@ class ImageRuntimeConfig:
     allow_unknown_vram: bool
     eject_after_use: bool
     vram_settle_ms: int
+    required_free_mb: int | None
+    llm_required_free_mb: int | None
     providers_path: Path
     system_prompt_path: Path
     enhance_mode: str
@@ -231,6 +233,8 @@ def load_config(root: Path | None = None) -> AppConfig:
         # 低 VRAM 向け。使用後にモデルを外して次を載せる。
         eject_after_use=bool(image_raw.get("eject_after_use", True)),
         vram_settle_ms=int(image_raw.get("vram_settle_ms", 500)),
+        required_free_mb=_optional_mb(image_raw.get("required_free_mb", 256)),
+        llm_required_free_mb=_optional_mb(llm_raw.get("required_free_mb", 256)),
         providers_path=resolve_path("./configs/image_providers.yaml", repo_root),
         system_prompt_path=resolve_path(
             f"./configs/prompts/enhance_{prompt_version}.txt",
@@ -290,6 +294,18 @@ def load_config(root: Path | None = None) -> AppConfig:
         image=image,
         threed=threed,
     )
+
+
+def _optional_mb(value: Any) -> int | None:
+    """空や null は下限なし、それ以外は正の MB にする。"""
+    # 未設定や明示 null は VRAM 下限を課さない。
+    if value in {None, "", "null"}:
+        return None
+    amount = int(value)
+    # 0 以下は下限なしとして扱う。
+    if amount <= 0:
+        return None
+    return amount
 
 
 def remap_destination(destination: str, config: AppConfig) -> Path:

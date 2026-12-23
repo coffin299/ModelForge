@@ -30,6 +30,8 @@ class ComfyUIImageProvider(ImageGenerationProvider):
         self.output_dir = output_dir
         self.timeout_seconds = timeout_seconds
         self._jobs: dict[str, dict[str, Any]] = {}
+        # キャンセル済みジョブ。ポーリングを打ち切るために使う。
+        self._cancelled: set[str] = set()
         # このプロセスが実際にロードを試みたかどうか。
         self._was_loaded = False
 
@@ -196,13 +198,23 @@ class ComfyUIImageProvider(ImageGenerationProvider):
         if not prompt_id:
             raise ProviderError("ComfyUI が prompt_id を返しませんでした。")
         job_id = str(request.get("job_id") or prompt_id)
+        # キャンセル API が見つけられるよう、待ち始める前に記録する。
+        self._jobs[job_id] = {
+            "job_id": job_id,
+            "provider_job_id": prompt_id,
+            "status": "running",
+        }
         history: dict[str, Any] = {}
-        # 完了するまで待ち、途中で /free しない。
+        # 完了するまで待ち、途中で /free しない。キャンセルならすぐ戻る。
         for _ in range(max(1, self.timeout_seconds)):
+            if job_id in self._cancelled:
+                raise ProviderError("ComfyUI の生成はキャンセルされました。")
             history = await asyncio.to_thread(self._request, "GET", f"/history/{prompt_id}")
             if prompt_id in history:
                 break
             await asyncio.sleep(1)
+        if job_id in self._cancelled:
+            raise ProviderError("ComfyUI の生成はキャンセルされました。")
         if prompt_id not in history:
             raise ProviderError("ComfyUI の生成がタイムアウトしました。")
         result = {
@@ -230,6 +242,8 @@ class ComfyUIImageProvider(ImageGenerationProvider):
         return current
 
     async def cancel(self, job_id: str) -> dict[str, Any]:
+        # ポーリング側が最大 timeout まで待たないよう、先に旗を立てる。
+        self._cancelled.add(job_id)
         await asyncio.to_thread(self._request, "POST", "/interrupt")
         current = self._jobs.get(job_id, {"job_id": job_id})
         current["status"] = "cancelled"

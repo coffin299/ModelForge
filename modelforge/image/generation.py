@@ -18,6 +18,13 @@ from modelforge.lora.service import LoraService
 from modelforge.prompt.composer import PromptComposer
 from modelforge.prompt.schema import validate_prompt_payload
 from modelforge.threed.inputs import inspect_image
+from modelforge.ui_prefs import (
+    IMAGE_MODEL_SUFFIXES,
+    looks_like_filesystem_path,
+    provider_model_name,
+    resolve_model_file,
+    save_ui_prefs,
+)
 
 
 class GenerationManager:
@@ -53,6 +60,23 @@ class GenerationManager:
     async def generate_now(self, request: dict[str, Any]) -> dict[str, Any]:
         provider_id = str(request.get("provider_id") or self.config.image.default_provider)
         provider = self.router.create(provider_id)
+        request = dict(request)
+        request["checkpoint"] = self._normalize_model_ref(
+            request.get("checkpoint"),
+            IMAGE_MODEL_SUFFIXES,
+        )
+        request["vae"] = self._normalize_model_ref(
+            request.get("vae"),
+            IMAGE_MODEL_SUFFIXES,
+        )
+        saved: dict[str, str] = {}
+        # 指定があった項目だけ残し、未指定で既存選択を消さない。
+        if request.get("checkpoint"):
+            saved["checkpoint_path"] = str(request["checkpoint"])
+        if request.get("vae"):
+            saved["vae_path"] = str(request["vae"])
+        if saved:
+            save_ui_prefs(self.config, saved)
         previous_id = self.residency.last_provider_ids.get("image")
         # 切替前の Provider ID を残し、ロード前 eject に使う。
         if previous_id:
@@ -97,6 +121,7 @@ class GenerationManager:
         # 他役割のモデルを eject してから画像モデルを載せる。
         await self.residency.prepare(
             "image",
+            required_mb=request.get("required_mb") or self.config.image.required_free_mb,
             eject_after_use=request.get("eject_after_use"),
         )
         owner = None
@@ -132,6 +157,12 @@ class GenerationManager:
                     or request.get("negative_prompt")
                     or "",
                     "lora_stack": prepared_loras["lora_stack"],
+                    # Forge / ComfyUI にはパスではなくファイル名を渡す。
+                    "checkpoint": provider_model_name(
+                        request.get("checkpoint"),
+                        provider_id,
+                    ),
+                    "vae": provider_model_name(request.get("vae"), provider_id),
                 }
             )
             # LoRA 適用失敗を握りつぶさない。Provider が失敗したら例外にする。
@@ -161,6 +192,7 @@ class GenerationManager:
             metadata = {
                 "provider_id": provider_id,
                 "checkpoint": request.get("checkpoint"),
+                "checkpoint_path": request.get("checkpoint"),
                 # 画像が確定したときだけ適用済みとして記録する。
                 "vae": request.get("vae") if applied else None,
                 "seed": result.get("seed", request.get("seed")),
@@ -194,12 +226,18 @@ class GenerationManager:
             result["metadata"] = metadata
             return result
         except Exception as exc:
-            self.db.update_job(job_id, status="failed", error_message=str(exc))
+            # キャンセル済みジョブは failed にしない。
+            status = "cancelled" if self.jobs.is_cancelled(job_id) else "failed"
+            self.db.update_job(job_id, status=status, error_message=str(exc))
             raise
         finally:
             # 使用後に画像モデルを VRAM から外し、次工程へ渡す。キャンセル時も必ず外す。
             try:
-                eject_event = await self.residency.finish("image", provider)
+                eject_event = await self.residency.finish(
+                    "image",
+                    provider,
+                    owner_token=owner,
+                )
             finally:
                 # 取得できた所有者だけが GPU を解放する。
                 if owner:
@@ -241,6 +279,16 @@ class GenerationManager:
                 # Provider 側キャンセル失敗でもフラグは残す。
                 pass
         return cancelled
+
+    def _normalize_model_ref(self, value: Any, suffixes: set[str]) -> str | None:
+        """パス指定なら実在確認し、名前指定ならそのまま返す。"""
+        text = str(value or "").strip()
+        if not text:
+            return None
+        # パス指定だけ許可ルート内の実ファイルを要求する。
+        if looks_like_filesystem_path(text):
+            return str(resolve_model_file(text, self.config, suffixes))
+        return text
 
     def get_result(self, result_id: str) -> dict[str, Any] | None:
         row = self.db.query_one(

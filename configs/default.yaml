@@ -28,6 +28,8 @@ image:
   # 使用後にモデルを VRAM から外し、次のモデルを載せる
   eject_after_use: true
   vram_settle_ms: 500
+  # 実測できるとき、空きが極端に少ない開始を止める下限。モデル要件ではない。
+  required_free_mb: 256
 
 llm:
   provider: llama_cpp
@@ -35,6 +37,8 @@ llm:
   base_url: http://127.0.0.1:8080/v1
   model_path: null
   timeout_seconds: 120
+  # 実測できるとき、LLM 開始前に確保したい空き VRAM の下限。
+  required_free_mb: 256
 
 prompt:
   system_prompt_version: v2

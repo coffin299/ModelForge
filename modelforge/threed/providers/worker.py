@@ -9,6 +9,12 @@ from pathlib import Path
 from typing import Any
 
 from modelforge.errors import ProviderError
+from modelforge.procutil import (
+    drain_process,
+    kill_process_tree,
+    process_group_kwargs,
+    wait_process,
+)
 
 # 実行中 Worker。キャンセル時にプロセスを止める。
 _ACTIVE_WORKERS: dict[str, subprocess.Popen[str]] = {}
@@ -56,6 +62,7 @@ def run_worker_job(
     if extra_env:
         env.update(extra_env)
     command = [python_exe, *module_or_script]
+    # 子プロセスごと止められるよう、独立グループで起動する。
     process = subprocess.Popen(
         command,
         stdin=subprocess.PIPE,
@@ -63,28 +70,35 @@ def run_worker_job(
         stderr=subprocess.PIPE,
         text=True,
         env=env,
+        **process_group_kwargs(),
     )
     _ACTIVE_WORKERS[job_id] = process
     try:
-        stdout, stderr = process.communicate(
-            None if payload is None else json.dumps(payload),
-            timeout=timeout_seconds,
+        stdout, stderr = wait_process(
+            process,
+            timeout_seconds,
+            stdin_text=None if payload is None else json.dumps(payload),
         )
-    except subprocess.TimeoutExpired as exc:
-        process.kill()
-        stdout, stderr = process.communicate()
+    except TimeoutError as exc:
+        # 制限時間超過後もパイプを閉じてから返す。
+        kill_process_tree(process)
+        drain_process(process)
         raise TimeoutError(str(exc)) from exc
+    except InterruptedError as exc:
+        raise ProviderError(str(exc)) from exc
     finally:
         _ACTIVE_WORKERS.pop(job_id, None)
     return subprocess.CompletedProcess(command, process.returncode or 0, stdout, stderr)
 
 
 def cancel_worker(job_id: str) -> bool:
-    """実行中 Worker があれば停止する。"""
+    """実行中 Worker があればプロセスグループごと停止する。"""
     process = _ACTIVE_WORKERS.get(job_id)
     if process is None:
         return False
-    process.kill()
+    # 子がパイプを握ったままだと communicate が返らない。
+    kill_process_tree(process)
+    drain_process(process)
     return True
 
 

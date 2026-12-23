@@ -76,6 +76,8 @@ modelforge/
 - diffusers: 独立 Worker。未導入なら明確に失敗
 - cloud: インターフェースと Capability。具体サービスは未接続の Adapter
 - llm mock / llama.cpp OpenAI 互換 API
+- 画像 Checkpoint / VAE と LLM GGUF はファイルパスで指定し、`runtime/ui_prefs.json` に保存する
+- ModelForge は llama.cpp サーバを起動しない。GGUF の実ロードは起動済みサーバ側の責務とする
 
 接続できない場合はエラーを返し、成功したように見せない。
 
@@ -114,6 +116,9 @@ Forge は `/sdapi/v1/unload-checkpoint`、ComfyUI は `/free` を使う。llama.
 4. キャンセル時も Provider へ停止を伝え、finally で必ず eject する
 5. `eject_after_use` のリクエスト上書きはそのジョブだけに適用し、全体設定は変えない
 6. Forge / ComfyUI は LoRA と VAE を実際に適用し、参照画像は未対応なら拒否する
+7. 成功 eject 済みの役割は factory で再 unload しない。`finish` は所有者トークンが一致したときだけロックを返す
+8. 学習 / 3D / Diffusers Worker はプロセスグループごと止め、ComfyUI キャンセルはポーリングを打ち切る
+9. 実測できる環境では `required_free_mb` を開始条件に使う。これはモデル要件ではなく Scheduler の下限である
 
 ## 8. 未検証事項
 
@@ -138,5 +143,5 @@ python -m modelforge serve
 
 既定のループバック待ち受けはローカル専用で、トークン未設定の外部公開はしない。`--host 0.0.0.0` などループバック以外で待ち受ける場合は `MODELFORGE_API_TOKEN` が必要。トークン設定時は `/api/` と `/docs` に `Authorization: Bearer` または `X-ModelForge-Token` が必要。比較は定数時間で行う。モデルスキャンは `models` / `loras` / `llm` 配下だけを許可し、解決後にルート外へ出るシンボリックリンクは数えない。`.env*`、`.envrc`、`id_rsa`、`credentials.json` は読み込み拒否する。
 
-画像生成は `/api/image/jobs` で開始し、job_id を返してからキャンセルできるようにする。学習は queued で返し、終了時に `finish("training")` で GPU ロックを返す。
+画像生成は `/api/image/jobs` で開始し、job_id を返してからキャンセルできるようにする。学習は queued で返し、終了時に `finish("training")` で GPU ロックを返す。複数視点は承認後に同じセッションで次方向を生成する。承認済み結果の `image_path` が空なら参照画像として渡さない。
 

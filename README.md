@@ -1,4 +1,11 @@
+![Moe Counter](https://count.getloli.com/@avatorBuild?theme=gelbooru&padding=7&offset=0&align=top&scale=1&pixelated=1&darkmode=0)
+
 # ModelForge
+
+[![CI](https://github.com/coffin299/ModelForge/actions/workflows/ci.yml/badge.svg)](https://github.com/coffin299/ModelForge/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 
 ModelForge は、AI モデル本体を Git に置かず、ユーザーが所有する生成モデル・LoRA・LLM を統合管理するオーケストレーションシステムです。
 
@@ -43,6 +50,7 @@ Stable Diffusion 自体の再実装ではありません。画像生成エンジ
 - 低 VRAM 時は `eject_after_use` により、LLM → 画像 → 3D を同時常駐させない
 - 実生成にはユーザー所有の Forge、ComfyUI、または Diffusers Worker が必要
 - プロンプトエンハンスの実運用には llama.cpp 互換サーバとユーザー指定の GGUF が必要
+- 画像モデルと LLM はファイルパスで指定し、選択内容を保存する。LLM の実ロードは起動済み llama.cpp が行う
 
 未確認の CPU / RAM / 実モデル要件は断定しません。
 
@@ -69,7 +77,7 @@ python -m modelforge serve
 
 既定の `127.0.0.1` 待ち受けはローカル専用です。トークン未設定のまま外部へ公開しません。`--host 0.0.0.0` のようにループバック以外で待ち受ける場合は、環境変数 `MODELFORGE_API_TOKEN` が必要です。トークンを設定すると `/api/` と `/docs` は認証必須になります。
 
-画像生成 UI は `/api/image/jobs` でジョブを開始し、生成中にキャンセルできます。複数視点は承認・却下・再生成ボタンでゲートを操作します。
+画像生成 UI は `/api/image/jobs` でジョブを開始し、生成中にキャンセルできます。Checkpoint / VAE / LLM はファイルパスで指定し、選択内容を保存します。複数視点は承認後に同じセッションで次方向を生成します。学習は LoRA 管理から Mock 開始とキャンセルができます。実測できる環境では空き VRAM が `required_free_mb` 未満だと開始しません。
 
 初回起動時はモデルダウンロード画面が開きます。ライセンス確認後に取得するか、あとで設定画面から取得できます。同意なしの自動ダウンロードはしません。
 

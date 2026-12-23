@@ -18,6 +18,9 @@
 - 初回起動時と設定画面からのモデルダウンロード
 - キャラクター選択、参照画像一覧、GPU 使用率表示
 - Windows 向け `start.bat`。Python 3.11 以降を要求し、`.venv` があればそこから起動する
+- 複数視点の「承認して次方向を生成」と、LoRA 管理の学習キャンセル
+- 実測できる環境向けの `required_free_mb` 下限
+- 画像 Checkpoint / VAE と LLM GGUF のパス指定と選択保存
 
 ### Fixed
 
@@ -38,6 +41,11 @@
 - Multi-view の character_id を後続生成へ引き継ぐ
 - 形式別の再取り込み先、失敗 Export の掃除、glTF 外部参照の同梱を行う
 - GLB の BIN 長、FBX の面数、シンボリックリンク経由のスキャンを検査する
+- 成功 eject 済み役割の再 unload で Scheduler が止まらないようにする
+- 学習 / Worker のプロセスグループ終了と、実行中キャンセルを扱う
+- `finish` の所有者確認と空き VRAM 下限を追加する
+- 複数視点 UI から承認後に同じセッションの次方向を生成できるようにする
+- 承認済み Reference の空パスを渡さず、CRC 正常でも壊れた IDAT の PNG を拒否する
 
 ### Changed
 

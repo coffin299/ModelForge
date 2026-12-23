@@ -89,7 +89,7 @@ class MultiViewService:
         approved_refs = [
             item["image_path"]
             for item in session["results"]
-            if item.get("approved")
+            if item.get("approved") and item.get("image_path")
         ]
         payload = dict(request)
         payload["view_id"] = next_view["view_id"]
@@ -173,7 +173,6 @@ class MultiViewService:
                     session["character_id"],
                     row["image_path"],
                     False,
-                    view_id=row["view_id"],
                 )
         row["approved"] = 1 if approved else 0
         return row
@@ -195,7 +194,6 @@ class MultiViewService:
                 session["character_id"],
                 row["image_path"],
                 False,
-                view_id=row["view_id"],
             )
         self.db.execute(
             "DELETE FROM multiview_results WHERE result_id = ?",

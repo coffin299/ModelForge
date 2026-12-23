@@ -5,8 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import struct
+import threading
 import time
 import unittest
+import zlib
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -18,14 +21,26 @@ from modelforge.blender.service import BlenderService
 from modelforge.character.service import CharacterService
 from modelforge.config import load_config
 from modelforge.db.store import Database
-from modelforge.errors import BlenderError, GpuError, PromptError, StorageError, ThreeDError
+from modelforge.errors import (
+    BlenderError,
+    GpuError,
+    PromptError,
+    ProviderError,
+    StorageError,
+    ThreeDError,
+    TrainingError,
+)
 from modelforge.gpu.manager import GpuResourceManager, GpuSnapshot
 from modelforge.gpu.residency import ModelResidencyController
 from modelforge.image.generation import GenerationManager
 from modelforge.image.pngutil import inspect_png, write_solid_png
 from modelforge.image.providers.comfyui import ComfyUIImageProvider
+from modelforge.image.providers.mock import MockImageProvider
 from modelforge.image.scan import scan_models
 from modelforge.lora.service import LoraService
+from modelforge.prompt.providers.llamacpp import LlamaCppPromptProvider
+from modelforge.training.dataset import DatasetBuilder
+from modelforge.training.manager import TrainingManager
 from modelforge.multiview.service import MultiViewService
 from modelforge.prompt.composer import PromptComposer
 from modelforge.prompt.schema import validate_prompt_payload
@@ -487,5 +502,317 @@ class RetestPathTests(unittest.TestCase):
         self.assertEqual(cancelled.status_code, 200)
 
 
+class LatestGpuRetestTests(unittest.TestCase):
+    """#7 第2回再テストの残件。"""
+
+    def setUp(self) -> None:
+        self.config = load_config(_ROOT)
+        ensure_storage_dirs(self.config)
+        self.db = Database(self.config.storage.runtime / f"latest7_{uuid4().hex}.sqlite3")
+        self.gpu = GpuResourceManager(allow_unknown=True)
+        self.characters = CharacterService(self.db, self.config)
+        self.loras = LoraService(self.db, self.config)
+
+    def test_ejected_factory_is_not_unloaded_again(self) -> None:
+        residency = ModelResidencyController(self.gpu, eject_after_use=True, settle_ms=0)
+        calls = {"count": 0}
+
+        class FreshImage:
+            async def unload_model(self) -> dict:
+                calls["count"] += 1
+                return {"provider_id": "comfyui", "ejected": True}
+
+        residency.register_backend("image", lambda: FreshImage())
+        image = MockImageProvider(_ROOT / "generated")
+        asyncio.run(image.load_model({}))
+        asyncio.run(residency.prepare("image"))
+        residency.last_provider_ids["image"] = "comfyui"
+        asyncio.run(residency.finish("image", image))
+        asyncio.run(residency.prepare("llm"))
+        asyncio.run(residency.finish("llm"))
+        events = asyncio.run(residency.eject_all())
+        self.assertEqual(calls["count"], 0)
+        self.assertFalse(residency.status()["halted"])
+        self.assertEqual(events, [])
+
+    def test_finish_requires_owner_and_ignores_double_finish(self) -> None:
+        residency = ModelResidencyController(self.gpu, eject_after_use=True, settle_ms=0)
+        asyncio.run(residency.prepare("image"))
+        residency.bind_owner("owner-a")
+        with self.assertRaises(GpuError):
+            asyncio.run(residency.finish("image", owner_token="other"))
+        self.assertTrue(residency._lock.locked())
+        asyncio.run(residency.finish("image", owner_token="owner-a"))
+        asyncio.run(residency.prepare("llm"))
+        residency.bind_owner("owner-b")
+        with self.assertRaises(GpuError):
+            asyncio.run(residency.finish("image", owner_token="owner-a"))
+        self.assertTrue(residency._lock.locked())
+        asyncio.run(residency.finish("llm", owner_token="owner-b"))
+        self.assertFalse(residency._lock.locked())
+
+    def test_required_mb_default_blocks_low_free_vram(self) -> None:
+        residency = ModelResidencyController(
+            self.gpu,
+            eject_after_use=True,
+            settle_ms=0,
+            required_free_mb={"image": 256},
+        )
+
+        def fake_snapshot() -> GpuSnapshot:
+            return GpuSnapshot(True, "gpu", 8000, 7900, 100, "nvidia-smi")
+
+        self.gpu.snapshot = fake_snapshot  # type: ignore[method-assign]
+        with self.assertRaises(GpuError):
+            asyncio.run(residency.prepare("image"))
+
+    def test_llama_unload_includes_provider_id(self) -> None:
+        provider = LlamaCppPromptProvider("http://127.0.0.1:9", "demo")
+        result = asyncio.run(provider.unload_model())
+        self.assertEqual(result.get("provider_id"), "llama_cpp")
+
+    def test_worker_unchanged_vram_is_not_verified(self) -> None:
+        residency = ModelResidencyController(self.gpu, eject_after_use=True, settle_ms=0)
+
+        class Workerish:
+            async def unload_model(self) -> dict:
+                return {
+                    "provider_id": "diffusers",
+                    "ejected": True,
+                    "unload_kind": "worker",
+                }
+
+        snapshots = [
+            GpuSnapshot(True, "gpu", 8000, 4000, 4000, "nvidia-smi"),
+            GpuSnapshot(True, "gpu", 8000, 4000, 4000, "nvidia-smi"),
+            GpuSnapshot(True, "gpu", 8000, 4000, 4000, "nvidia-smi"),
+        ]
+
+        def fake_snapshot() -> GpuSnapshot:
+            return snapshots.pop(0) if snapshots else GpuSnapshot(
+                True, "gpu", 8000, 4000, 4000, "nvidia-smi"
+            )
+
+        self.gpu.snapshot = fake_snapshot  # type: ignore[method-assign]
+        result = asyncio.run(residency.finish("image", Workerish()))
+        self.assertTrue(result["ejected"])
+        self.assertFalse(result["vram_verified"])
+        self.assertEqual(result["vram_check"], "worker_exited_unverified")
+
+    def test_inflight_image_cancel(self) -> None:
+        generation = GenerationManager(
+            self.config,
+            self.db,
+            self.gpu,
+            self.characters,
+            self.loras,
+        )
+        started = threading.Event()
+        original = MockImageProvider.generate
+
+        async def slow_generate(provider: MockImageProvider, request: dict) -> dict:
+            started.set()
+            job_id = str(request.get("job_id"))
+            for _ in range(80):
+                current = provider._jobs.get(job_id) or {}
+                if current.get("status") == "cancelled":
+                    raise ProviderError("画像生成はキャンセルされました。")
+                await asyncio.sleep(0.05)
+            return await original(provider, request)
+
+        job_id = f"job_{uuid4().hex}"
+
+        async def scenario() -> None:
+            task = asyncio.create_task(
+                generation.generate_now(
+                    {
+                        "job_id": job_id,
+                        "provider_id": "mock",
+                        "positive_prompt": "cancel-me",
+                    }
+                )
+            )
+            await asyncio.to_thread(started.wait, 5)
+            await generation.cancel_active(job_id)
+            with self.assertRaises(ProviderError):
+                await task
+
+        with patch.object(MockImageProvider, "generate", slow_generate):
+            asyncio.run(scenario())
+        job = self.db.get_job(job_id)
+        self.assertEqual(job["status"], "cancelled")
+        self.assertIsNone(self.gpu.active_role)
+
+    def test_training_cancel_kills_child_process(self) -> None:
+        image = self.config.storage.datasets / f"train_{uuid4().hex}.png"
+        write_solid_png(image, 64, 64)
+        dataset = DatasetBuilder(self.db, self.config).build([str(image)])
+        script = self.config.storage.runtime / f"trainer_{uuid4().hex}.py"
+        script.write_text(
+            "import subprocess, sys, time\n"
+            "child = subprocess.Popen(\n"
+            "    [sys.executable, '-c', 'import time; time.sleep(30)'],\n"
+            "    stdout=sys.stdout, stderr=sys.stderr,\n"
+            ")\n"
+            "time.sleep(30)\n",
+            encoding="utf-8",
+        )
+        trainer = script
+        manager = TrainingManager(self.db, self.config, self.gpu, self.loras)
+        job = manager.enqueue(dataset["dataset_id"], {"mock": False})
+        error: list[BaseException] = []
+
+        def runner() -> None:
+            try:
+                manager.run(job["job_id"], dataset["dataset_id"], {"mock": False}, True)
+            except BaseException as exc:  # noqa: BLE001 - キャンセル例外を回収する
+                error.append(exc)
+
+        with patch.dict(os.environ, {"MODELFORGE_LORA_TRAINER": str(trainer)}):
+            thread = threading.Thread(target=runner)
+            thread.start()
+            for _ in range(50):
+                if manager._process is not None:
+                    break
+                time.sleep(0.1)
+            self.assertIsNotNone(manager._process)
+            started = time.time()
+            manager.cancel(job["job_id"])
+            thread.join(timeout=8)
+            elapsed = time.time() - started
+        self.assertFalse(thread.is_alive())
+        self.assertLess(elapsed, 8)
+        self.assertTrue(error)
+        self.assertIsInstance(error[0], TrainingError)
+        self.assertEqual(manager.get(job["job_id"])["status"], "cancelled")
+        self.assertIsNone(self.gpu.active_role)
+
+    def test_comfy_cancel_stops_polling(self) -> None:
+        comfy = ComfyUIImageProvider(
+            "http://127.0.0.1:9",
+            self.config.storage.generated,
+            timeout_seconds=8,
+        )
+
+        def fake_request(method: str, path: str, **kwargs: object) -> dict:
+            if path == "/prompt":
+                return {"prompt_id": "prompt-1"}
+            if path.startswith("/history"):
+                return {}
+            return {}
+
+        async def scenario() -> None:
+            task = asyncio.create_task(
+                comfy.generate({"job_id": "job-comfy", "checkpoint": "demo.safetensors"})
+            )
+            await asyncio.sleep(0.2)
+            await comfy.cancel("job-comfy")
+            with self.assertRaises(ProviderError):
+                await task
+
+        with patch.object(comfy, "_request", side_effect=fake_request):
+            started = time.time()
+            asyncio.run(scenario())
+            self.assertLess(time.time() - started, 4)
+
+
+class LatestApprovalRetestTests(unittest.TestCase):
+    """#8 第2回再テストの残件。"""
+
+    def setUp(self) -> None:
+        self.config = load_config(_ROOT)
+        ensure_storage_dirs(self.config)
+        self.db = Database(self.config.storage.runtime / f"latest8_{uuid4().hex}.sqlite3")
+        self.characters = CharacterService(self.db, self.config)
+        self.loras = LoraService(self.db, self.config)
+        self.gpu = GpuResourceManager(allow_unknown=True)
+        self.generation = GenerationManager(
+            self.config,
+            self.db,
+            self.gpu,
+            self.characters,
+            self.loras,
+        )
+        self.multi = MultiViewService(self.db, self.generation, self.characters)
+
+    def test_none_reference_is_not_forwarded(self) -> None:
+        profile = self.characters.create("NoneRef")
+        session = self.multi.create_session(profile["character_id"])
+        first = asyncio.run(
+            self.multi.generate_next(
+                session["session_id"],
+                {"provider_id": "mock", "positive_prompt": "hero"},
+            )
+        )
+        self.db.execute(
+            "UPDATE multiview_results SET image_path = ? WHERE result_id = ?",
+            (None, first["result_id"]),
+        )
+        self.multi.approve(first["result_id"], True)
+        seen: dict[str, object] = {}
+        original = MockImageProvider.generate
+
+        async def capture(provider: MockImageProvider, request: dict) -> dict:
+            seen["refs"] = request.get("reference_images")
+            return await original(provider, request)
+
+        with patch.object(MockImageProvider, "generate", capture):
+            asyncio.run(
+                self.multi.generate_next(
+                    session["session_id"],
+                    {"provider_id": "mock", "positive_prompt": "hero"},
+                )
+            )
+        self.assertEqual(seen.get("refs"), [])
+
+    def test_reject_unapproves_same_path_other_view(self) -> None:
+        profile = self.characters.create("SamePath")
+        session = self.multi.create_session(profile["character_id"])
+        generated = asyncio.run(
+            self.multi.generate_next(
+                session["session_id"],
+                {"provider_id": "mock", "positive_prompt": "hero"},
+            )
+        )
+        self.multi.approve(generated["result_id"], True)
+        image_path = generated["generation"]["image_path"]
+        self.characters.add_reference(
+            profile["character_id"],
+            image_path,
+            view_id="back",
+            approved=True,
+        )
+        self.multi.approve(generated["result_id"], False)
+        refs = self.characters.list_references(profile["character_id"])
+        self.assertFalse(any(item.get("approved") for item in refs))
+
+    def test_garbage_idat_png_is_rejected(self) -> None:
+        path = self.config.storage.generated / f"garbage_{uuid4().hex}.png"
+        write_solid_png(path, 8, 8)
+        data = bytearray(path.read_bytes())
+        offset = 8
+        while offset + 12 <= len(data):
+            length = struct.unpack(">I", data[offset:offset + 4])[0]
+            tag = bytes(data[offset + 4:offset + 8])
+            start = offset + 8
+            end = start + length
+            if tag == b"IDAT":
+                data[start:end] = b"\x00" * length
+                crc = zlib.crc32(tag + data[start:end]) & 0xFFFFFFFF
+                data[end:end + 4] = struct.pack(">I", crc)
+                break
+            offset = end + 4
+        self.assertFalse(inspect_png(bytes(data))["ok"])
+
+    def test_ui_has_approve_next_view_button(self) -> None:
+        html = (_ROOT / "modelforge" / "web" / "index.html").read_text(encoding="utf-8")
+        script = (_ROOT / "modelforge" / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("approveNextViewBtn", html)
+        self.assertIn("承認して次方向を生成", html)
+        self.assertIn("generateCurrentMultiview", script)
+        self.assertIn("cancelTrainBtn", html)
+
+
 if __name__ == "__main__":
     unittest.main()
+

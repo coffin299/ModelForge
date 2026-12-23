@@ -139,7 +139,7 @@ class ThreeDGenerationManager:
             # 画像や LLM が残っていれば先に eject する。
             await self.residency.prepare(
                 "threed",
-                required_mb=required_mb,
+                required_mb=required_mb or self.config.image.required_free_mb,
                 eject_after_use=request.get("eject_after_use"),
             )
             owner = None
@@ -172,7 +172,11 @@ class ThreeDGenerationManager:
             finally:
                 # Worker 終了後に常駐記録を外し、次モデル用に VRAM を空ける。
                 try:
-                    eject_event = await self.residency.finish("threed", provider)
+                    eject_event = await self.residency.finish(
+                        "threed",
+                        provider,
+                        owner_token=owner,
+                    )
                 finally:
                     if owner:
                         self.gpu.release("threed", owner)

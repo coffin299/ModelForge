@@ -37,6 +37,7 @@ from modelforge.prompt.providers.mock import MockPromptProvider
 from modelforge.prompt.system_prompt import SystemPromptManager
 from modelforge.blender.service import BlenderService
 from modelforge.storage import ensure_storage_dirs
+from modelforge.ui_prefs import load_ui_prefs, save_ui_prefs
 from modelforge.threed.generation import ThreeDGenerationManager
 from modelforge.training.caption import CaptionGenerator
 from modelforge.training.dataset import DatasetBuilder
@@ -115,6 +116,12 @@ class DatasetRequest(BaseModel):
     captions: dict[str, str] = Field(default_factory=dict)
 
 
+class UiPrefsRequest(BaseModel):
+    checkpoint_path: str | None = None
+    vae_path: str | None = None
+    llm_model_path: str | None = None
+
+
 class TrainRequest(BaseModel):
     dataset_id: str
     mock: bool = False
@@ -186,6 +193,12 @@ def create_app() -> FastAPI:
         gpu,
         eject_after_use=config.image.eject_after_use,
         settle_ms=config.image.vram_settle_ms,
+        required_free_mb={
+            "image": config.image.required_free_mb,
+            "llm": config.image.llm_required_free_mb,
+            "threed": config.image.required_free_mb,
+            "training": config.image.required_free_mb,
+        },
     )
     characters = CharacterService(db, config)
     loras = LoraService(db, config)
@@ -222,11 +235,18 @@ def create_app() -> FastAPI:
         selected = provider_id or config.image.llm_provider
         if selected == "mock":
             return MockPromptProvider()
+        prefs = load_ui_prefs(config)
+        # 保存済みパスがあれば設定ファイルより優先する。
+        model_path = prefs.get("llm_model_path") or config.image.llm_model_path
+        model_name = config.image.llm_model_name
+        if model_path:
+            # ファイル名からモデル名を取り、サーバ側の識別に使う。
+            model_name = Path(model_path).stem or model_name
         return LlamaCppPromptProvider(
             config.image.llm_base_url,
-            config.image.llm_model_name,
+            model_name,
             timeout_seconds=config.image.llm_timeout_seconds,
-            model_path=config.image.llm_model_path,
+            model_path=model_path,
         )
 
     # 記録が無くても、既定バックエンドへ unload を依頼できるようにする。
@@ -315,7 +335,7 @@ def create_app() -> FastAPI:
         if body.directories:
             roots = [resolve_scan_path(item, config) for item in body.directories]
         else:
-            roots = [config.storage.models, config.storage.loras]
+            roots = [config.storage.models, config.storage.loras, config.storage.llm]
         found = scan_models(roots, compute_hash=body.compute_hash)
         for item in found:
             db.execute(
@@ -407,7 +427,11 @@ def create_app() -> FastAPI:
         locks = characters.get_locks(body.character_id) if body.character_id else {}
         provider = llm_provider(body.provider_id)
         # 画像モデルが残っていれば先に eject し、LLM だけを載せる。
-        await residency.prepare("llm", eject_after_use=body.eject_after_use)
+        await residency.prepare(
+            "llm",
+            required_mb=config.image.llm_required_free_mb,
+            eject_after_use=body.eject_after_use,
+        )
         owner = None
         eject_event = None
         response: dict[str, Any] | None = None
@@ -415,6 +439,10 @@ def create_app() -> FastAPI:
             # prepare 成功後に所有権を取る。失敗しても finally でロックを返す。
             owner = gpu.acquire("llm")
             residency.bind_owner(owner)
+            # 同役割の旧 Provider が残っていれば、ロード前に外す。
+            resident = residency._residents.get("llm")
+            if resident is not None and resident is not provider:
+                await residency.adopt("llm", provider)
             await provider.load_model({})
             await residency.adopt("llm", provider)
             enhancer = PromptEnhancer(
@@ -466,7 +494,11 @@ def create_app() -> FastAPI:
         finally:
             # finish が失敗しても GPU 所有権は必ず返す。
             try:
-                eject_event = await residency.finish("llm", provider)
+                eject_event = await residency.finish(
+                    "llm",
+                    provider,
+                    owner_token=owner,
+                )
             finally:
                 if owner:
                     gpu.release("llm", owner)
@@ -498,6 +530,20 @@ def create_app() -> FastAPI:
     @app.get("/api/llm/status")
     async def llm_status():
         return await llm_provider(None).get_status()
+
+    @app.get("/api/ui/prefs")
+    async def get_ui_prefs():
+        return load_ui_prefs(config)
+
+    @app.put("/api/ui/prefs")
+    async def put_ui_prefs(body: UiPrefsRequest):
+        payload = {
+            key: value
+            for key, value in body.model_dump().items()
+            if value is not None
+        }
+        # LLM パスもここで残し、次回起動時に同じファイルを見る。
+        return save_ui_prefs(config, payload)
 
     @app.get("/api/characters")
     async def list_characters():
@@ -582,7 +628,10 @@ def create_app() -> FastAPI:
 
         async def _run() -> None:
             # 学習の前に推論モデルを外し、終了時は finish でロックを返す。
-            await residency.prepare("training")
+            await residency.prepare(
+                "training",
+                required_mb=config.image.required_free_mb,
+            )
             owner = None
             try:
                 owner = gpu.acquire("training")
@@ -593,7 +642,7 @@ def create_app() -> FastAPI:
                 pass
             finally:
                 try:
-                    await residency.finish("training")
+                    await residency.finish("training", owner_token=owner)
                 finally:
                     if owner:
                         gpu.release("training", owner)

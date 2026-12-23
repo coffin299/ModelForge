@@ -56,7 +56,9 @@ class JobScheduler:
             if current and current["status"] == "running":
                 self.db.update_job(job_id, status="completed", progress=1.0)
         except Exception as exc:  # noqa: BLE001 - ジョブ失敗を状態へ残す
-            self.db.update_job(job_id, status="failed", error_message=str(exc))
+            # キャンセル済みなら failed で上書きしない。
+            status = "cancelled" if self._cancel_flags.get(job_id) else "failed"
+            self.db.update_job(job_id, status=status, error_message=str(exc))
 
     def request_cancel(self, job_id: str) -> dict[str, Any]:
         job = self.db.get_job(job_id)

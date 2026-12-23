@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,12 @@ from modelforge.db.store import Database, new_id, utc_now
 from modelforge.errors import TrainingError
 from modelforge.gpu.manager import GpuResourceManager
 from modelforge.lora.service import LoraService
+from modelforge.procutil import (
+    drain_process,
+    kill_process_tree,
+    process_group_kwargs,
+    wait_process,
+)
 
 
 class TrainingManager:
@@ -166,9 +173,10 @@ class TrainingManager:
         self.get(job_id)
         self._cancel_flags[job_id] = True
         process = self._process
-        # 実行中の外部学習だけプロセスを止める。
+        # 実行中の外部学習は子プロセスごと止める。
         if process is not None and self._active_job_id == job_id:
-            process.terminate()
+            kill_process_tree(process)
+            drain_process(process)
         self.db.execute(
             """
             UPDATE lora_training_jobs
@@ -197,15 +205,37 @@ class TrainingManager:
     ) -> Path:
         output = Path(dataset_path) / "trained" / "character.safetensors"
         output.parent.mkdir(parents=True, exist_ok=True)
-        # シェル連結せず、キャンセル可能なプロセスとして起動する。
+        timeout_seconds = int(os.environ.get("MODELFORGE_TRAIN_TIMEOUT", "3600"))
+        command = [trainer, "--dataset", dataset_path, "--output", str(output)]
+        # .py の Worker は現在の interpreter で起動する。
+        if trainer.lower().endswith(".py"):
+            command = [
+                sys.executable,
+                trainer,
+                "--dataset",
+                dataset_path,
+                "--output",
+                str(output),
+            ]
+        # シェル連結せず、キャンセル可能なプロセスグループとして起動する。
         process = subprocess.Popen(
-            [trainer, "--dataset", dataset_path, "--output", str(output)],
+            command,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            **process_group_kwargs(),
         )
         self._process = process
-        stdout, stderr = process.communicate()
+        try:
+            stdout, stderr = wait_process(
+                process,
+                timeout_seconds,
+                cancelled=lambda: bool(self._cancel_flags.get(job_id)),
+            )
+        except InterruptedError as exc:
+            raise TrainingError("学習ジョブはキャンセルされました。") from exc
+        except TimeoutError as exc:
+            raise TrainingError("外部学習 Worker が制限時間内に終わりませんでした。") from exc
         log_path.write_text((stdout or "") + "\n" + (stderr or ""), encoding="utf-8")
         if self._cancel_flags.get(job_id):
             raise TrainingError("学習ジョブはキャンセルされました。")

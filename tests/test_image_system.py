@@ -27,6 +27,7 @@ from modelforge.prompt.providers.mock import MockPromptProvider
 from modelforge.prompt.schema import validate_prompt_payload
 from modelforge.prompt.system_prompt import SystemPromptManager
 from modelforge.storage import ensure_storage_dirs
+from modelforge.ui_prefs import load_ui_prefs, save_ui_prefs
 from modelforge.training.dataset import DatasetBuilder
 from modelforge.training.manager import TrainingManager
 
@@ -270,6 +271,75 @@ class ApiTests(unittest.TestCase):
         template = templates.json()["templates"][0]
         self.assertEqual(template["version"], "v2")
         self.assertIn("Character Sheet Planner", template["body"])
+
+    def test_checkpoint_path_is_saved_and_used(self) -> None:
+        config = load_config(Path(__file__).resolve().parents[1])
+        ensure_storage_dirs(config)
+        previous = load_ui_prefs(config)
+        model = config.storage.models / "path_select_test.safetensors"
+        model.write_bytes(b"not-a-real-checkpoint")
+        try:
+            saved = self.client.put(
+                "/api/ui/prefs",
+                json={"checkpoint_path": str(model)},
+            )
+            self.assertEqual(saved.status_code, 200)
+            self.assertEqual(saved.json()["checkpoint_path"], str(model.resolve()))
+            loaded = self.client.get("/api/ui/prefs")
+            self.assertEqual(loaded.json()["checkpoint_path"], str(model.resolve()))
+            generated = self.client.post(
+                "/api/image/generate",
+                json={
+                    "provider_id": "mock",
+                    "positive_prompt": "path",
+                    "checkpoint": str(model),
+                },
+            )
+            self.assertEqual(generated.status_code, 200)
+            self.assertEqual(
+                generated.json()["metadata"]["checkpoint_path"],
+                str(model.resolve()),
+            )
+        finally:
+            if model.exists():
+                model.unlink()
+            save_ui_prefs(config, previous)
+
+    def test_checkpoint_path_outside_models_is_rejected(self) -> None:
+        outside = Path(__file__).resolve()
+        response = self.client.post(
+            "/api/image/generate",
+            json={
+                "provider_id": "mock",
+                "positive_prompt": "bad-path",
+                "checkpoint": str(outside),
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_llm_path_is_saved(self) -> None:
+        config = load_config(Path(__file__).resolve().parents[1])
+        ensure_storage_dirs(config)
+        previous = load_ui_prefs(config)
+        model = config.storage.llm / "path_select_test.gguf"
+        model.write_bytes(b"GGUF")
+        try:
+            saved = self.client.put(
+                "/api/ui/prefs",
+                json={"llm_model_path": str(model)},
+            )
+            self.assertEqual(saved.status_code, 200)
+            self.assertEqual(saved.json()["llm_model_path"], str(model.resolve()))
+            status = self.client.get("/api/llm/status")
+            self.assertEqual(status.status_code, 200)
+            self.assertEqual(
+                status.json()["model"]["model_path"],
+                str(model.resolve()),
+            )
+        finally:
+            if model.exists():
+                model.unlink()
+            save_ui_prefs(config, previous)
 
     def test_forge_unavailable_is_explicit(self) -> None:
         status = self.client.get("/api/image/providers/forge/status")

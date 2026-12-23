@@ -26,6 +26,9 @@ class ConfigTests(unittest.TestCase):
         )
         # 低 VRAM 向けに、使用後 eject が既定で有効。
         self.assertTrue(config.image.eject_after_use)
+        # 実測できる環境では、極端に少ない空き VRAM で開始しない。
+        self.assertEqual(config.image.required_free_mb, 256)
+        self.assertEqual(config.image.llm_required_free_mb, 256)
 
     def test_remap_models_prefix(self) -> None:
         """models/ 接頭辞がモデル保存先へ写る。"""

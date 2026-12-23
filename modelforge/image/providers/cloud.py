@@ -29,7 +29,7 @@ class CloudImageProvider(ImageGenerationProvider):
             "img2img": False,
             "lora": False,
             "lora_upload": False,
-            "cancel": False,
+            "cancel": True,
             "reference_images": False,
         }
 
@@ -43,7 +43,12 @@ class CloudImageProvider(ImageGenerationProvider):
         return {"job_id": job_id, "status": "unavailable"}
 
     async def cancel(self, job_id: str) -> dict[str, Any]:
-        raise ProviderError("クラウド Provider が未設定のためキャンセルできません。")
+        # 未設定でもキャンセル要求は受け、ローカル GPU を止められるようにする。
+        return {
+            "job_id": job_id,
+            "status": "cancelled",
+            "detail": "クラウド Provider は未設定のため、停止対象の生成はありません。",
+        }
 
     async def unload_model(self) -> dict[str, Any]:
         """クラウド Adapter はローカル VRAM を持たない。"""

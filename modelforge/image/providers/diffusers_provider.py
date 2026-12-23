@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 from modelforge.errors import ProviderError
 from modelforge.image.providers.base import ImageGenerationProvider
+from modelforge.threed.providers.worker import cancel_worker, run_worker_job
 
 
 class DiffusersWorkerProvider(ImageGenerationProvider):
@@ -21,18 +21,20 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
     def __init__(self, output_dir: Path, provider_id: str = "diffusers") -> None:
         self.provider_id = provider_id
         self.output_dir = output_dir
+        # 実行中ジョブ。キャンセル時に Worker を止める。
+        self._active_job_id: str | None = None
 
     async def get_status(self) -> dict[str, Any]:
         try:
             completed = await asyncio.to_thread(
-                subprocess.run,
-                [sys.executable, "-m", "modelforge.workers.diffusers_worker", "status"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                check=False,
+                run_worker_job,
+                f"status-{self.provider_id}",
+                sys.executable,
+                ["-m", "modelforge.workers.diffusers_worker", "status"],
+                None,
+                15,
             )
-        except (OSError, subprocess.SubprocessError) as exc:
+        except (OSError, TimeoutError, ProviderError) as exc:
             return {
                 "provider_id": self.provider_id,
                 "available": False,
@@ -52,7 +54,7 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
             "txt2img": available,
             "img2img": False,
             "lora": available,
-            "cancel": False,
+            "cancel": True,
             "reference_images": False,
         }
 
@@ -65,15 +67,20 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         payload = dict(request)
         payload["output_path"] = str(output_path)
-        completed = await asyncio.to_thread(
-            subprocess.run,
-            [sys.executable, "-m", "modelforge.workers.diffusers_worker", "generate"],
-            input=json.dumps(payload),
-            capture_output=True,
-            text=True,
-            timeout=int(request.get("timeout_seconds", 300)),
-            check=False,
-        )
+        self._active_job_id = job_id
+        try:
+            completed = await asyncio.to_thread(
+                run_worker_job,
+                job_id,
+                sys.executable,
+                ["-m", "modelforge.workers.diffusers_worker", "generate"],
+                payload,
+                int(request.get("timeout_seconds", 300)),
+            )
+        except (TimeoutError, ProviderError) as exc:
+            raise ProviderError(str(exc)) from exc
+        finally:
+            self._active_job_id = None
         if completed.returncode != 0:
             raise ProviderError(
                 "Diffusers Worker が利用できません。"
@@ -85,7 +92,9 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
         return {"job_id": job_id, "status": "unknown"}
 
     async def cancel(self, job_id: str) -> dict[str, Any]:
-        raise ProviderError("Diffusers Worker のキャンセルは未対応です。")
+        # 実行中 Worker があればプロセスグループごと止める。
+        stopped = cancel_worker(job_id)
+        return {"job_id": job_id, "status": "cancelled", "stopped": stopped}
 
     async def load_model(self, config: dict[str, Any] | None = None) -> dict[str, Any]:
         """Diffusers は generate 時に Worker プロセス内でロードする。"""

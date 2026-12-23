@@ -17,6 +17,7 @@ class ModelResidencyController:
         gpu: GpuResourceManager,
         eject_after_use: bool = True,
         settle_ms: int = 500,
+        required_free_mb: dict[str, int | None] | None = None,
     ) -> None:
         # GPU 使用量の確認は既存マネージャへ委譲する。
         self.gpu = gpu
@@ -24,6 +25,8 @@ class ModelResidencyController:
         self.eject_after_use = eject_after_use
         # eject 直後は nvidia-smi の空き容量反映が遅れることがある。
         self.settle_ms = max(0, int(settle_ms))
+        # 役割ごとの開始時空き VRAM 下限。モデル要件ではなく Scheduler の床。
+        self.required_free_mb = dict(required_free_mb or {})
         # 役割ごとの常駐 Provider。次工程の前に unload する。
         self._residents: dict[str, Any] = {}
         # 記録が無くても unload できるよう、役割ごとの生成関数を持つ。
@@ -43,6 +46,10 @@ class ModelResidencyController:
         self._owner_token: str | None = None
         # ロード後の使用量。Worker 終了後でも解放判定に使う。
         self._loaded_used_mb: dict[str, int | None] = {}
+        # 成功 eject 済みの役割。fresh Provider への再 unload を避ける。
+        self._ejected_roles: set[str] = set()
+        # prepare 成功後、対応する finish が来るまで True。
+        self._finish_pending = False
 
     def register_backend(self, role: str, factory: Any) -> None:
         """記録が無い場合でも eject できるバックエンドを登録する。"""
@@ -51,8 +58,14 @@ class ModelResidencyController:
 
     def remember(self, role: str, provider: Any) -> None:
         """ロード済み Provider を記録する。"""
-        # 同じ役割の前回分を上書きする。
+        previous = self._residents.get(role)
+        # 別インスタンスの上書き忘却を防ぎ、切替は adopt に任せる。
+        if previous is not None and previous is not provider:
+            raise GpuError("常駐 Provider の切替は adopt を使ってください。")
+        # 同じ役割の記録を更新する。
         self._residents[role] = provider
+        # 再び使う役割は eject 済み扱いを外す。
+        self._ejected_roles.discard(role)
 
     async def adopt(self, role: str, provider: Any) -> None:
         """新しい Provider を常駐させる。旧 Provider は先に外す。"""
@@ -100,6 +113,14 @@ class ModelResidencyController:
             "last_events": list(self.last_events),
         }
 
+    def _resolve_required_mb(self, role: str, required_mb: int | None) -> int | None:
+        """呼び出し指定が無ければ役割ごとの下限を使う。"""
+        # 明示値があればそれを優先する。
+        if required_mb is not None:
+            return required_mb
+        # 未設定なら VRAM 下限を課さない。
+        return self.required_free_mb.get(role)
+
     async def prepare(
         self,
         role: str,
@@ -126,29 +147,34 @@ class ModelResidencyController:
                 if eject_after_use is None
                 else bool(eject_after_use)
             )
+            # 指定が無ければ役割の既定下限を使う。
+            needed = self._resolve_required_mb(role, required_mb)
             # 先に別役割のモデルを外す。
             await self.eject_except(role)
             # 同役割でも Provider が変わる場合は、ロード前に旧モデルを外す。
             await self.eject_role_if_switching(role)
             try:
                 # 空き VRAM と排他を確認する。
-                snapshot = self.gpu.ensure_can_start(role, required_mb=required_mb)
+                snapshot = self.gpu.ensure_can_start(role, required_mb=needed)
             except GpuError:
                 # まだ足りなければ全 eject して再計測する。
                 await self.eject_all(keep_lock=True)
                 # 解放が nvidia-smi に出るまで少し待つ。
                 await self._settle()
-                snapshot = self.gpu.ensure_can_start(role, required_mb=required_mb)
+                snapshot = self.gpu.ensure_can_start(role, required_mb=needed)
             # 必要量がある場合は eject 後の実測でも確認する。
-            if required_mb is not None and snapshot.free_mb is not None:
-                if snapshot.free_mb < required_mb:
+            if needed is not None and snapshot.free_mb is not None:
+                if snapshot.free_mb < needed:
                     raise GpuError(
                         f"VRAM 不足の可能性があります: free={snapshot.free_mb}MB "
-                        f"required={required_mb}MB"
+                        f"required={needed}MB"
                     )
+            # この prepare に対応する finish を待つ。
+            self._finish_pending = True
             return snapshot
         except Exception:
             # 開始できなかった場合はロックを戻す。
+            self._finish_pending = False
             if self._lock.locked():
                 self._lock.release()
             raise
@@ -158,8 +184,18 @@ class ModelResidencyController:
         role: str,
         provider: Any | None = None,
         eject_after_use: bool | None = None,
+        owner_token: str | None = None,
     ) -> dict[str, Any] | None:
-        """使用後にモデルを eject する。"""
+        """使用後にモデルを eject する。所有者以外は呼ばない。"""
+        # 所有者がいる場合、非所有者の finish は拒否する。
+        if self._owner_token is not None and owner_token != self._owner_token:
+            raise GpuError("GPU 所有者トークンが一致しません。")
+        # 対応する prepare が無い finish は unload だけ行い、ロックは触らない。
+        pending = self._finish_pending
+        # この finish がロックを返してよいかを先に決める。
+        owns_lock = pending and self._lock.locked() and (
+            self._owner_token is None or owner_token == self._owner_token
+        )
         try:
             # 明示 Provider が無ければ記録済みを使う。
             target = provider if provider is not None else self._residents.get(role)
@@ -175,18 +211,20 @@ class ModelResidencyController:
             if should_eject and target is not None:
                 # unload して記録から外す。失敗時は例外になる。
                 result = await self._unload(role, target)
-                await self._settle()
                 result["snapshot"] = self.gpu.snapshot().__dict__
             elif target is not None:
                 # eject しない場合は次工程まで常駐として残す。
                 self.remember(role, target)
             return result
         finally:
-            self._job_eject_after_use = None
-            self._owner_token = None
-            # prepare で取ったロックをここで返す。
-            if self._lock.locked():
-                self._lock.release()
+            # このジョブの所有者だけが方針とロックを戻す。
+            if owns_lock:
+                self._job_eject_after_use = None
+                self._owner_token = None
+                self._finish_pending = False
+                # prepare で取ったロックをここで返す。
+                if self._lock.locked():
+                    self._lock.release()
 
     async def eject_except(self, keep_role: str) -> list[dict[str, Any]]:
         """指定役割以外を eject する。"""
@@ -254,6 +292,9 @@ class ModelResidencyController:
             # 一度も使っていない factory は unload しない。未使用 LLM で止めない。
             if role not in self.last_provider_ids and role not in self._residents:
                 continue
+            # 既に eject 済みなら fresh Provider へ再 unload しない。
+            if role in self._ejected_roles and role not in self._residents:
+                continue
             try:
                 provider = factory()
             except Exception as exc:
@@ -294,8 +335,14 @@ class ModelResidencyController:
                 or f"{role} の Eject に失敗しました。"
             )
             raise GpuError(self._halt_reason or "Eject に失敗しました。")
+        # settle 前の実測は遅れで誤判定しやすいので、先に待つ。
+        await self._settle()
         # 成功申告のあと、GPU 実測で解放を確認する。
         result = self._verify_vram(result)
+        if not result.get("ejected"):
+            # 反映が遅れた場合だけ、もう一度待って再確認する。
+            await self._settle()
+            result = self._verify_vram(result)
         if not result.get("ejected"):
             self.remember(role, provider)
             self._halt(
@@ -307,6 +354,8 @@ class ModelResidencyController:
         # 成功した役割だけ記録から外す。
         self._residents.pop(role, None)
         self._loaded_used_mb.pop(role, None)
+        # 再 unload しないよう eject 済みとして覚える。
+        self._ejected_roles.add(role)
         return result
 
     def _verify_vram(self, result: dict[str, Any]) -> dict[str, Any]:
@@ -333,11 +382,17 @@ class ModelResidencyController:
         # Worker は generate 終了時点でプロセスが落ちていることがある。
         if worker and snapshot.used_mb is not None and isinstance(before, int):
             if snapshot.used_mb <= before:
-                result["vram_verified"] = True
-                result["vram_check"] = "worker_exited"
+                # 減っていない成功を verified と偽らない。
+                result["vram_verified"] = False
+                result["vram_check"] = "worker_exited_unverified"
                 return result
-        # 実 Provider で解放を確認できない場合は成功扱いにしない。
-        if snapshot.available and provider_id not in {"", "mock", "cloud"}:
+            result["ejected"] = False
+            result["vram_verified"] = False
+            result["vram_check"] = "unchanged"
+            result["warning"] = "Worker 終了後も VRAM 使用量が増えています。"
+            return result
+        # provider_id が空でも、実 GPU では解放確認を省略しない。
+        if snapshot.available and provider_id not in {"mock", "cloud"}:
             result["ejected"] = False
             result["vram_verified"] = False
             result["vram_check"] = "unchanged"

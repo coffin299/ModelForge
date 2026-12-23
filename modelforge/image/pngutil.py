@@ -45,6 +45,9 @@ def inspect_png(data: bytes) -> dict[str, int | bool | None]:
     saw_ihdr = False
     saw_idat = False
     saw_iend = False
+    bit_depth = None
+    color_type = None
+    idat = bytearray()
     # チャンクを末尾まで歩き、途中切断を拒否する。
     while offset + 12 <= len(data):
         length = struct.unpack(">I", data[offset:offset + 4])[0]
@@ -65,10 +68,11 @@ def inspect_png(data: bytes) -> dict[str, int | bool | None]:
             # IHDR は先頭かつ 13 バイトでなければならない。
             if saw_ihdr or length != 13:
                 return {"ok": False, "width": None, "height": None}
-            width, height = struct.unpack(">II", payload[:8])
+            width, height, bit_depth, color_type = struct.unpack(">IIBB", payload[:10])
             saw_ihdr = True
         elif tag == b"IDAT":
             saw_idat = True
+            idat.extend(payload)
         elif tag == b"IEND":
             saw_iend = True
             offset = crc_end
@@ -82,4 +86,33 @@ def inspect_png(data: bytes) -> dict[str, int | bool | None]:
         and height
         and offset == len(data)
     )
-    return {"ok": ok, "width": width, "height": height}
+    if not ok:
+        return {"ok": False, "width": width, "height": height}
+    try:
+        # CRC だけでは IDAT の中身が画像かを確認できない。
+        raw = zlib.decompress(bytes(idat))
+    except zlib.error:
+        return {"ok": False, "width": width, "height": height}
+    expected_len = _expected_raw_length(width, height, bit_depth, color_type)
+    # 展開後の長さが寸法と合わなければ破損とみなす。
+    if expected_len is not None and len(raw) != expected_len:
+        return {"ok": False, "width": width, "height": height}
+    if not raw:
+        return {"ok": False, "width": width, "height": height}
+    return {"ok": True, "width": width, "height": height}
+
+
+def _expected_raw_length(
+    width: int | None,
+    height: int | None,
+    bit_depth: int | None,
+    color_type: int | None,
+) -> int | None:
+    """既知の色形式だけ、展開後の生データ長を返す。"""
+    if not width or not height or bit_depth != 8 or color_type is None:
+        return None
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color_type)
+    if channels is None:
+        return None
+    # 各行の先頭にフィルタバイトが 1 つ付く。
+    return height * (1 + width * channels)

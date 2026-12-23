@@ -21,6 +21,8 @@ class SetupDownloadApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("画像生成", response.text)
         self.assertIn("モデルダウンロード", response.text)
+        self.assertIn("モデルファイルのパス", response.text)
+        self.assertIn("GGUF ファイルのパス", response.text)
 
     def test_setup_and_registry(self) -> None:
         setup = self.client.get("/api/setup")

@@ -101,11 +101,13 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
             # 一度も載せていないなら常駐なし。載せていれば解放を確認できない。
             if not getattr(self, "_was_loaded", False):
                 return {
+                    "provider_id": self.provider_id,
                     "loaded": False,
                     "ejected": True,
                     "detail": "llama.cpp は未ロードのため常駐なしとして扱います。",
                 }
             return {
+                "provider_id": self.provider_id,
                 "loaded": False,
                 "ejected": False,
                 "warning": "llama.cpp サーバに接続できず、VRAM 解放を確認できません。",
@@ -137,6 +139,7 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
                 # 成功応答なら VRAM 解放を依頼できたとみなす。
                 if response.status_code < 400:
                     return {
+                        "provider_id": self.provider_id,
                         "loaded": False,
                         "ejected": True,
                         "endpoint": url,
@@ -146,6 +149,7 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
                 warnings.append(f"{url} -> {exc}")
         # unload API が無い場合、モデルはサーバ側に残る。成功したふりはしない。
         return {
+            "provider_id": self.provider_id,
             "loaded": False,
             "ejected": False,
             "warning": (

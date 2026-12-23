@@ -20,7 +20,7 @@ This guide describes each ModelForge UI item in Japanese and English.
 | 3D生成 | 方向別画像から 3D メッシュを作ります。 | Builds a 3D mesh from per-view images. |
 | Blender編集 / Blender連携 | 外部 Blender で開き、編集結果を再取り込みます。 | Opens external Blender and reimports edits. |
 | 最終出力 | FBX / GLB を出力します。 | Exports FBX or GLB. |
-| LoRA管理 | LoRA の登録とスキャンを行います。 | Registers and scans LoRA files. |
+| LoRA管理 | LoRA の登録、スキャン、Mock 学習の開始とキャンセルを行います。 | Registers and scans LoRA files, and starts or cancels mock training. |
 | 設定 | GPU、eject、モデルダウンロードを扱います。 | Manages GPU, eject, and model downloads. |
 | ログ | プロンプトとジョブ履歴を表示します。 | Shows prompt and job history. |
 | ヘルプ | 接続方針と制限を表示します。 | Shows connection rules and limits. |
@@ -47,8 +47,9 @@ This guide describes each ModelForge UI item in Japanese and English.
 | 参照画像（6方向） | 正面、斜め、左右、背面、顔の参照を表示します。 | Shows front, three-quarter, side, back, and face references. |
 | 全て確認 | 参照画像を再読み込みします。 | Reloads reference images. |
 | 生成モデル | 画像生成 Provider です。Forge などは起動済み URL に接続します。 | Image provider. Forge and similar tools connect to a URL you start. |
-| Checkpoint | 画像生成モデルです。未指定でも構いません。 | Optional image checkpoint. |
-| VAE | 任意の VAE です。 | Optional VAE. |
+| Checkpoint | 画像生成モデルのファイルパスです。一覧から選ぶか直接入力し、選択内容を保存します。 | Image checkpoint file path. Pick from the list or type a path. The selection is saved. |
+| VAE | VAE のファイルパスです。未指定でも構いません。 | Optional VAE file path. |
+| LLMモデル | GGUF のファイルパスです。選択内容を保存します。実ロードは起動済み llama.cpp が行います。 | GGUF file path. The selection is saved. The running llama.cpp server loads the model. |
 | 解像度 | 生成画像の幅と高さです。 | Generated image width and height. |
 | サンプラー | 画像生成のサンプラーです。 | Image sampler. |
 | ステップ数 | 推論ステップ数です。 | Number of inference steps. |
@@ -60,9 +61,10 @@ This guide describes each ModelForge UI item in Japanese and English.
 | ユーザー指定を最優先 | ユーザー入力を Composer で優先します。 | Keeps user-specified text first. |
 | 画像を生成 | ジョブを開始し、完了まで待ちます。 | Starts a job and waits until it finishes. |
 | 生成をキャンセル | 実行中の画像ジョブを止めます。 | Cancels the running image job. |
-| 複数視点を生成 | 直前の画像を承認してから次方向を生成します。 | Generates the next view only after the previous image is approved. |
+| 複数視点を生成 | 未開始なら新しいセッションを作ります。承認済みなら同じセッションの次方向を生成します。 | Starts a new session, or generates the next view in the same session after approval. |
 | ビューを承認 | 現在の複数視点結果を承認します。 | Approves the current multi-view result. |
-| ビューを却下 | 現在の複数視点結果を却下し、対応 Reference の承認を外します。 | Rejects the current view and unapproves its Reference. |
+| 承認して次方向を生成 | 現在のビューを承認し、同じセッションで次方向を生成します。 | Approves the current view and generates the next view in the same session. |
+| ビューを却下 | 現在の複数視点結果を却下し、同じ画像パスの承認済み Reference を外します。 | Rejects the current view and unapproves References that use the same image path. |
 | 却下ビューを再生成 | 却下した方向を外して同じ方向を再生成します。 | Removes the rejected view and generates that direction again. |
 | LoRA設定 | 登録済み LoRA の強度と有効/無効を切り替えます。 | Sets LoRA weight and enable state. |
 | + LoRAを追加 | LoRA 管理画面を開きます。 | Opens LoRA management. |
@@ -99,3 +101,12 @@ This guide describes each ModelForge UI item in Japanese and English.
 | キャンセル | 実行中の 3D ジョブを止めます。 | Cancels the running 3D job. |
 | Blender 実行ファイル | 自動検出できない場合の手動指定です。 | Manual Blender path if auto-detection fails. |
 | 編集モデルを再取り込み | 編集結果を版専用ディレクトリへ複製して登録します。原本は残します。 | Copies the edit into a versioned folder and keeps the original. |
+
+## LoRA / 学習
+
+| Item / 項目 | 日本語 | English |
+| --- | --- | --- |
+| LoRAを登録 | 指定パスの LoRA を登録します。 | Registers the LoRA at the given path. |
+| フォルダをスキャン | LoRA フォルダを再スキャンします。 | Rescans the LoRA folder. |
+| Mock学習を開始 | 指定画像で mock 学習ジョブを開始します。 | Starts a mock training job from the given image. |
+| 学習をキャンセル | 実行中の学習ジョブと子プロセスを止めます。 | Cancels the running training job and its child processes. |

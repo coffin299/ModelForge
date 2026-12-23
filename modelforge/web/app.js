@@ -7,7 +7,9 @@ const state = {
   result: null,
   sessionId: null,
   mvResultId: null,
+  mvApproved: false,
   imageJobId: null,
+  trainJobId: null,
   threedJob: null,
   previewArtifactId: null,
   blenderProjectId: null,
@@ -65,7 +67,8 @@ function applyResolution() {
 function syncSelectValue(selectId, inputId) {
   const select = document.getElementById(selectId);
   const input = document.getElementById(inputId);
-  input.value = select.value || "";
+  // 一覧で選んだパスを入力欄へ写す。手入力中の値は空選択で消さない。
+  if (select.value) input.value = select.value;
 }
 
 async function refreshGpuStatus() {
@@ -185,17 +188,51 @@ async function loadModels() {
   }
   const checkpoints = [];
   const vaes = [];
+  const llms = [];
   for (const item of scanned.models || []) {
-    if (item.model_type === "vae") vaes.push(item.name || item.file_path);
-    else checkpoints.push(item.name || item.file_path);
+    const value = item.file_path || item.name;
+    if (item.model_type === "vae") vaes.push(value);
+    else if (item.model_type === "gguf") llms.push(value);
+    // LoRA などは Checkpoint 一覧へ混ぜない。
+    else if (["lora", "embedding", "controlnet"].includes(item.model_type)) continue;
+    else checkpoints.push(value);
   }
   for (const item of remote) {
     checkpoints.push(item.name || item.model_id);
   }
   fillSelect("checkpointSelect", checkpoints, "未指定");
   fillSelect("vaeSelect", vaes, "未指定");
-  syncSelectValue("checkpointSelect", "checkpoint");
-  syncSelectValue("vaeSelect", "vae");
+  fillSelect("llmSelect", llms, "未指定");
+  await restoreModelPrefs();
+}
+
+async function restoreModelPrefs() {
+  const prefs = await api("/api/ui/prefs");
+  applySavedModel("checkpointSelect", "checkpoint", prefs.checkpoint_path);
+  applySavedModel("vaeSelect", "vae", prefs.vae_path);
+  applySavedModel("llmSelect", "llmModelPath", prefs.llm_model_path);
+}
+
+function applySavedModel(selectId, inputId, value) {
+  const text = value || "";
+  const select = document.getElementById(selectId);
+  const input = document.getElementById(inputId);
+  // 保存済みパスを入力欄へ戻す。
+  input.value = text;
+  if ([...select.options].some((option) => option.value === text)) {
+    select.value = text;
+  }
+}
+
+async function saveModelPrefs() {
+  await api("/api/ui/prefs", {
+    method: "PUT",
+    body: JSON.stringify({
+      checkpoint_path: document.getElementById("checkpoint").value,
+      vae_path: document.getElementById("vae").value,
+      llm_model_path: document.getElementById("llmModelPath").value,
+    }),
+  });
 }
 
 function fillSelect(id, values, emptyLabel) {
@@ -411,8 +448,21 @@ document.querySelectorAll('input[name="promptFormat"]').forEach((node) => {
 });
 
 document.getElementById("resolution").onchange = applyResolution;
-document.getElementById("checkpointSelect").onchange = () => syncSelectValue("checkpointSelect", "checkpoint");
-document.getElementById("vaeSelect").onchange = () => syncSelectValue("vaeSelect", "vae");
+document.getElementById("checkpointSelect").onchange = () => {
+  syncSelectValue("checkpointSelect", "checkpoint");
+  saveModelPrefs().catch(() => {});
+};
+document.getElementById("vaeSelect").onchange = () => {
+  syncSelectValue("vaeSelect", "vae");
+  saveModelPrefs().catch(() => {});
+};
+document.getElementById("checkpoint").onchange = () => saveModelPrefs().catch(() => {});
+document.getElementById("vae").onchange = () => saveModelPrefs().catch(() => {});
+document.getElementById("llmSelect").onchange = () => {
+  syncSelectValue("llmSelect", "llmModelPath");
+  saveModelPrefs().catch(() => {});
+};
+document.getElementById("llmModelPath").onchange = () => saveModelPrefs().catch(() => {});
 document.getElementById("provider").onchange = () => loadModels().catch(() => {});
 document.getElementById("characterSelect").onchange = (event) => loadCharacter(event.target.value);
 document.getElementById("openCharacterDetail").onclick = () => setPage("character");
@@ -466,6 +516,8 @@ document.getElementById("enhanceBtn").onclick = async () => {
   try {
     document.getElementById("enhanceMode").value = selectedRadio("enhanceMode", "balanced");
     document.getElementById("promptFormat").value = selectedRadio("promptFormat", "danbooru");
+    syncSelectValue("llmSelect", "llmModelPath");
+    await saveModelPrefs().catch(() => {});
     const data = await api("/api/prompt/enhance", {
       method: "POST",
       body: JSON.stringify({
@@ -506,6 +558,26 @@ document.getElementById("scanLora").onclick = async () => {
   await loadLoras();
 };
 
+document.getElementById("startTrainBtn").onclick = async () => {
+  const imagePath = document.getElementById("trainImagePath").value;
+  const dataset = await api("/api/datasets", {
+    method: "POST",
+    body: JSON.stringify({ image_paths: [imagePath] }),
+  });
+  const job = await api("/api/loras/training", {
+    method: "POST",
+    body: JSON.stringify({ dataset_id: dataset.dataset_id, mock: true }),
+  });
+  state.trainJobId = job.job_id;
+  document.getElementById("loraOut").textContent = JSON.stringify(job, null, 2);
+};
+
+document.getElementById("cancelTrainBtn").onclick = async () => {
+  if (!state.trainJobId) return;
+  const job = await api(`/api/loras/training/${state.trainJobId}/cancel`, { method: "POST" });
+  document.getElementById("loraOut").textContent = JSON.stringify(job, null, 2);
+};
+
 async function waitForImageJob(jobId) {
   // 完了か失敗が見えるまでジョブ状態を確認する。
   for (let index = 0; index < 600; index += 1) {
@@ -523,6 +595,7 @@ document.getElementById("generateBtn").onclick = async () => {
   applyResolution();
   syncSelectValue("checkpointSelect", "checkpoint");
   syncSelectValue("vaeSelect", "vae");
+  await saveModelPrefs().catch(() => {});
   try {
     const job = await api("/api/image/jobs", {
       method: "POST",
@@ -571,12 +644,7 @@ document.getElementById("cancelImageBtn").onclick = async () => {
   document.getElementById("progress").textContent = JSON.stringify(job, null, 2);
 };
 
-document.getElementById("multiviewBtn").onclick = async () => {
-  const session = await api("/api/multiview/sessions", {
-    method: "POST",
-    body: JSON.stringify({ character_id: state.characterId }),
-  });
-  state.sessionId = session.session_id;
+async function generateCurrentMultiview() {
   const generated = await api(`/api/multiview/sessions/${state.sessionId}/generate`, {
     method: "POST",
     body: JSON.stringify({
@@ -589,21 +657,46 @@ document.getElementById("multiviewBtn").onclick = async () => {
   });
   state.result = generated.generation;
   state.mvResultId = generated.result_id;
+  state.mvApproved = false;
   document.getElementById("progress").textContent = generated.view.view_id;
   if (generated.generation && generated.generation.result_id) {
     showImagePreview(generated.generation.result_id);
   }
+}
+
+document.getElementById("multiviewBtn").onclick = async () => {
+  // 承認済みなら同じセッションの次方向へ進む。
+  if (state.sessionId && state.mvApproved) {
+    await generateCurrentMultiview();
+    return;
+  }
+  const session = await api("/api/multiview/sessions", {
+    method: "POST",
+    body: JSON.stringify({ character_id: state.characterId }),
+  });
+  state.sessionId = session.session_id;
+  await generateCurrentMultiview();
 };
 
 document.getElementById("approveViewBtn").onclick = async () => {
   if (!state.mvResultId) return;
   await api(`/api/multiview/results/${state.mvResultId}/approve?approved=true`, { method: "POST" });
+  state.mvApproved = true;
   if (state.characterId) await loadCharacter(state.characterId);
+};
+
+document.getElementById("approveNextViewBtn").onclick = async () => {
+  if (!state.mvResultId || !state.sessionId) return;
+  await api(`/api/multiview/results/${state.mvResultId}/approve?approved=true`, { method: "POST" });
+  state.mvApproved = true;
+  if (state.characterId) await loadCharacter(state.characterId);
+  await generateCurrentMultiview();
 };
 
 document.getElementById("rejectViewBtn").onclick = async () => {
   if (!state.mvResultId) return;
   await api(`/api/multiview/results/${state.mvResultId}/approve?approved=false`, { method: "POST" });
+  state.mvApproved = false;
   if (state.characterId) await loadCharacter(state.characterId);
 };
 
@@ -611,22 +704,8 @@ document.getElementById("reopenViewBtn").onclick = async () => {
   if (!state.mvResultId || !state.sessionId) return;
   await api(`/api/multiview/results/${state.mvResultId}/reopen`, { method: "POST" });
   state.mvResultId = null;
-  const generated = await api(`/api/multiview/sessions/${state.sessionId}/generate`, {
-    method: "POST",
-    body: JSON.stringify({
-      provider_id: document.getElementById("provider").value,
-      positive_prompt: document.getElementById("positive").value,
-      negative_prompt: document.getElementById("negative").value,
-      character_id: state.characterId,
-      eject_after_use: ejectAfterUse(),
-    }),
-  });
-  state.result = generated.generation;
-  state.mvResultId = generated.result_id;
-  document.getElementById("progress").textContent = generated.view.view_id;
-  if (generated.generation && generated.generation.result_id) {
-    showImagePreview(generated.generation.result_id);
-  }
+  state.mvApproved = false;
+  await generateCurrentMultiview();
 };
 
 document.getElementById("approveBtn").onclick = async () => {

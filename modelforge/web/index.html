@@ -107,11 +107,11 @@
                 </label>
                 <label class="field">Checkpoint
                   <select id="checkpointSelect"></select>
-                  <input id="checkpoint" class="hidden">
+                  <input id="checkpoint" placeholder="モデルファイルのパス">
                 </label>
                 <label class="field">VAE
                   <select id="vaeSelect"></select>
-                  <input id="vae" class="hidden">
+                  <input id="vae" placeholder="VAE ファイルのパス">
                 </label>
                 <label class="field">解像度
                   <select id="resolution">
@@ -142,6 +142,10 @@
                   <h3>プロンプト強化</h3>
                   <span class="status-pill" id="llmStatus">LLM を確認中</span>
                 </div>
+                <label class="field">LLMモデル
+                  <select id="llmSelect"></select>
+                  <input id="llmModelPath" placeholder="GGUF ファイルのパス">
+                </label>
                 <div class="row">
                   <span class="muted">強化モード</span>
                   <label><input type="radio" name="enhanceMode" value="light"> Light</label>
@@ -220,6 +224,7 @@
                 <div class="row">
                   <button class="ghost" id="approveBtn">参照セットへ追加</button>
                   <button class="ghost" id="approveViewBtn">ビューを承認</button>
+                  <button class="ghost" id="approveNextViewBtn">承認して次方向を生成</button>
                   <button class="ghost" id="rejectViewBtn">ビューを却下</button>
                   <button class="ghost" id="reopenViewBtn">却下ビューを再生成</button>
                   <button class="ghost" id="openBlenderBtn">Blenderで開く</button>
@@ -287,6 +292,11 @@
             <label class="field">ファイル <input id="loraPath" placeholder="LoRA ファイルパス"></label>
             <button class="primary" id="registerLora">LoRAを登録</button>
             <button class="ghost" id="scanLora">フォルダをスキャン</button>
+            <label class="field">学習画像 <input id="trainImagePath" placeholder="学習に使う画像パス"></label>
+            <div class="row">
+              <button class="ghost" id="startTrainBtn">Mock学習を開始</button>
+              <button class="ghost" id="cancelTrainBtn">学習をキャンセル</button>
+            </div>
             <pre id="loraOut" class="log"></pre>
           </div>
         </section>
@@ -325,6 +335,9 @@
             <p>低 VRAM 環境では、使用後にモデルを eject してから次のモデルを読み込みます。</p>
             <p>Eject に失敗した場合は次のモデルを載せず、手動で外せるまで停止します。</p>
             <p>複数視点は直前の画像を承認してから次方向を生成します。3D 入力には承認済み画像だけを使います。</p>
+            <p>承認して次方向を生成すると、同じセッションの次ビューへ進みます。</p>
+            <p>学習は LoRA 管理から Mock 開始とキャンセルができます。</p>
+            <p>画像モデルと LLM はファイルパスで指定し、選択内容を保存します。LLM の実ロードは起動済み llama.cpp が行います。</p>
             <p>ループバック以外で API を公開する場合は MODELFORGE_API_TOKEN が必要です。</p>
             <p>ループバック待ち受けはローカル専用です。トークン未設定の外部公開はしません。トークン設定時は /docs も認証が必要です。</p>
             <p>Windows では start.bat から起動できます。Python 3.11 以降が必要で、.venv があればそこから起動します。</p>
