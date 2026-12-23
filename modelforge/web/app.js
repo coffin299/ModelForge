@@ -19,6 +19,9 @@ const state = {
   apiToken: "",
 };
 
+// 生成アセットのドラッグを、他のドラッグと区別する型。
+const ASSET_DRAG_TYPE = "application/x-modelforge-asset";
+
 const VIEW_SLOTS = [
   { keys: ["front"], label: "正面", input: "viewFront" },
   { keys: ["front_three_quarter", "three_quarter"], label: "斜め前", input: "viewThreeQuarter" },
@@ -194,7 +197,9 @@ async function loadCharacters() {
 
 function renderCharacterAvatar(refs) {
   const avatar = document.getElementById("characterAvatar");
-  const front = findReference(refs || [], ["front", "face_closeup", "face"]);
+  // 入れ替えや × で外した画像は、アバターにも出さない。
+  const approved = (refs || []).filter((item) => item.approved);
+  const front = findReference(approved, ["front", "face_closeup", "face"]);
   // 正面参照があればアバターに使い、なければ未選択表示へ戻す。
   if (front) {
     avatar.innerHTML = `<img src="/api/references/${front.reference_id}/file" alt="character">`;
@@ -209,6 +214,7 @@ async function loadCharacter(characterId) {
     state.character = null;
     renderReferences([]);
     renderCharacterAvatar([]);
+    fillViewsFromReferences([]);
     return;
   }
   state.characterId = characterId;
@@ -222,20 +228,79 @@ function findReference(refs, keys) {
   return refs.find((item) => keys.includes(item.view_id)) || null;
 }
 
+// 画像生成と 3D 生成の両方の枠へ、承認済み参照を表示する。
 function renderReferences(refs) {
-  const root = document.getElementById("referenceThumbs");
-  root.innerHTML = "";
-  for (const slot of VIEW_SLOTS) {
-    const ref = findReference(refs, slot.keys);
-    const card = document.createElement("div");
-    card.className = "thumb";
-    card.title = slot.label;
-    if (ref) {
-      card.innerHTML = `<img src="/api/references/${ref.reference_id}/file" alt="${slot.label}"><span class="check">✓</span>`;
-    } else {
-      card.innerHTML = `<div class="muted" style="padding:8px">${slot.label}</div>`;
+  const approved = (refs || []).filter((item) => item.approved);
+  for (const rootId of ["referenceThumbs", "threedReferenceThumbs"]) {
+    const root = document.getElementById(rootId);
+    root.innerHTML = "";
+    for (const slot of VIEW_SLOTS) {
+      root.appendChild(referenceCard(slot, findReference(approved, slot.keys)));
     }
-    root.appendChild(card);
+  }
+}
+
+// 1 方向分の枠。生成アセットのドロップ先になる。
+function referenceCard(slot, ref) {
+  const card = document.createElement("div");
+  card.className = "thumb";
+  card.title = slot.label;
+  if (ref) {
+    card.innerHTML = `<img src="/api/references/${ref.reference_id}/file" alt="${slot.label}" draggable="false"><span class="check">✓</span><button type="button" class="remove" title="参照から外す">×</button>`;
+    card.querySelector(".remove").onclick = () => saveReference(ref.image_path, ref.view_id, false);
+  } else {
+    card.innerHTML = `<div class="muted" style="padding:8px">${slot.label}</div>`;
+  }
+  card.ondragover = (event) => {
+    // 生成アセット以外のドラッグは受け付けない。
+    if (!event.dataTransfer.types.includes(ASSET_DRAG_TYPE)) return;
+    event.preventDefault();
+    card.classList.add("drag-over");
+  };
+  card.ondragleave = () => card.classList.remove("drag-over");
+  card.ondrop = (event) => {
+    event.preventDefault();
+    card.classList.remove("drag-over");
+    const imagePath = event.dataTransfer.getData(ASSET_DRAG_TYPE);
+    if (imagePath) saveReference(imagePath, slot.keys[0], true);
+  };
+  return card;
+}
+
+// 参照画像はキャラクターに保存するので、未選択なら名前を聞いて作る。
+async function ensureCharacter() {
+  if (state.characterId) return true;
+  const name = (window.prompt("参照画像を保存するキャラクター名を入力してください", "Character") || "").trim();
+  if (!name) return false;
+  const created = await api("/api/characters", {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
+  state.characterId = created.character_id;
+  await loadCharacters();
+  return true;
+}
+
+// 承認は同じ方向の以前の参照と入れ替え、解除は画像を残して承認だけ外す。
+async function saveReference(imagePath, viewId, approved) {
+  const status = document.getElementById("referenceStatus");
+  try {
+    if (!(await ensureCharacter())) return;
+    await api(`/api/characters/${state.characterId}/references`, {
+      method: "POST",
+      body: JSON.stringify({
+        image_path: imagePath,
+        view_id: viewId,
+        approved,
+        replace: approved,
+      }),
+    });
+    await loadCharacter(state.characterId);
+    status.textContent = approved
+      ? "参照画像に設定しました。3D生成の入力に反映しています。"
+      : "参照から外しました。";
+  } catch (error) {
+    status.textContent = `参照画像を保存できません: ${error.message || error}`;
   }
 }
 
@@ -385,9 +450,7 @@ async function loadPreview(artifactId) {
   state.previewArtifactId = artifactId;
   const stats = await api(`/api/threed/artifacts/${artifactId}`);
   document.getElementById("meshStats").textContent = JSON.stringify(stats.stats, null, 2);
-  document.getElementById("preview").classList.add("hidden");
   const viewer = document.getElementById("viewer");
-  viewer.classList.remove("hidden");
   viewer.innerHTML = "";
   try {
     const THREE = await import("three");
@@ -426,23 +489,102 @@ async function loadPreview(artifactId) {
 
 function showImagePreview(resultId) {
   const preview = document.getElementById("preview");
-  document.getElementById("viewer").classList.add("hidden");
   preview.classList.remove("hidden");
   preview.src = `/api/image/results/${resultId}/file`;
+  // 表示中のアセットを一覧でも示す。
+  document.querySelectorAll("#previewStrip button").forEach((node) => {
+    node.classList.toggle("active", node.dataset.resultId === resultId);
+  });
 }
 
 async function refreshResults() {
-  const data = await api("/api/image/results");
+  const excluded = document.getElementById("showExcluded").checked;
+  const data = await api(`/api/image/results?excluded=${excluded}`);
   state.results = data.results || [];
   const strip = document.getElementById("previewStrip");
   strip.innerHTML = "";
-  for (const item of state.results.slice(0, 6)) {
+  for (const item of state.results) {
     const button = document.createElement("button");
-    button.innerHTML = `<img src="/api/image/results/${item.result_id}/file" alt="result">`;
-    button.onclick = () => showImagePreview(item.result_id);
+    button.type = "button";
+    button.draggable = true;
+    button.dataset.resultId = item.result_id;
+    button.title = "クリックで拡大、ドラッグで参照画像へ";
+    button.innerHTML = `<img src="/api/image/results/${item.result_id}/file" alt="result" draggable="false">`;
+    button.onclick = () => {
+      // 「参照セットへ追加」は、表示中の画像を対象にする。
+      state.result = item;
+      showImagePreview(item.result_id);
+    };
+    button.ondragstart = (event) => {
+      event.dataTransfer.setData(ASSET_DRAG_TYPE, item.image_path);
+      event.dataTransfer.effectAllowed = "copy";
+    };
     strip.appendChild(button);
   }
+  // アセットの有無に合わせて案内を切り替える。
+  const emptyNote = excluded ? "除外した画像はありません。" : "まだ生成結果はありません。";
+  document.getElementById("resultNote").textContent = state.results.length
+    ? "クリックで拡大、ドラッグで参照画像の枠へ置けます。"
+    : emptyNote;
+  // 除外や削除で一覧から消えた画像は、操作対象にしない。
+  const currentId = state.result && state.result.result_id;
+  state.result = state.results.find((item) => item.result_id === currentId) || state.results[0] || null;
+  if (state.result) {
+    showImagePreview(state.result.result_id);
+  } else {
+    const preview = document.getElementById("preview");
+    preview.classList.add("hidden");
+    preview.removeAttribute("src");
+  }
+  document.getElementById("excludeAssetBtn").textContent = excluded ? "一覧へ戻す" : "一覧から除外";
+  document.getElementById("excludeAssetBtn").disabled = !state.result;
+  document.getElementById("deleteAssetBtn").disabled = !state.result;
 }
+
+// 表示中のアセットを対象にした操作のあと、一覧と参照枠を更新する。
+async function changeAsset(path, options, message) {
+  const note = document.getElementById("resultNote");
+  try {
+    const result = await api(path, options);
+    state.result = null;
+    document.getElementById("resultMeta").textContent = "";
+    await refreshResults();
+    // 削除で参照が外れた場合に、参照枠と 3D 入力欄へ反映する。
+    if (state.characterId) await loadCharacter(state.characterId);
+    note.textContent = result.removed_references ? `${message} 参照画像からも外しました。` : message;
+  } catch (error) {
+    note.textContent = `操作できません: ${error.message || error}`;
+  }
+}
+
+document.getElementById("showExcluded").onchange = async () => {
+  state.result = null;
+  await refreshResults();
+};
+
+document.getElementById("excludeAssetBtn").onclick = async () => {
+  if (!state.result) return;
+  const excluded = !document.getElementById("showExcluded").checked;
+  await changeAsset(
+    `/api/image/results/${state.result.result_id}/exclude`,
+    { method: "POST", body: JSON.stringify({ excluded }) },
+    excluded ? "一覧から除外しました。" : "一覧へ戻しました。",
+  );
+};
+
+document.getElementById("deleteAssetBtn").onclick = async () => {
+  if (!state.result) return;
+  // 元に戻せないので、必ず確認する。
+  const confirmed = window.confirm(
+    "表示中の画像ファイルを削除します。元に戻せません。\n参照画像に使っている場合は参照からも外れます。",
+  );
+  if (!confirmed) return;
+  await changeAsset(
+    `/api/image/results/${state.result.result_id}`,
+    { method: "DELETE" },
+    "画像を削除しました。",
+  );
+};
 
 function collectViews() {
   const views = {};
@@ -722,6 +864,7 @@ document.getElementById("enhanceBtn").onclick = async () => {
         character_id: state.characterId,
         auto_negative: document.getElementById("autoNegative").checked,
         eject_after_use: ejectAfterUse(),
+        ...fixedPrompts(),
       }),
     });
     document.getElementById("positive").value = data.composed.positive_prompt;
@@ -820,32 +963,47 @@ async function waitForImageJob(jobId) {
   throw new Error("画像生成の完了待ちがタイムアウトしました。");
 }
 
-document.getElementById("generateBtn").onclick = async () => {
+// 強化と生成の両方へ毎回付ける固定指定。
+function fixedPrompts() {
+  return {
+    fixed_positive: document.getElementById("fixedPositive").value,
+    fixed_negative: document.getElementById("fixedNegative").value,
+  };
+}
+
+// 単体生成と複数視点で、同じモデル設定と生成条件を送る。
+function imageRequestBody() {
   applyResolution();
   syncSelectValue("checkpointSelect", "checkpoint");
   syncSelectValue("vaeSelect", "vae");
+  return {
+    provider_id: document.getElementById("provider").value,
+    checkpoint: document.getElementById("checkpoint").value || null,
+    vae: document.getElementById("vae").value || null,
+    positive_prompt: document.getElementById("positive").value,
+    negative_prompt: document.getElementById("negative").value,
+    width: Number(document.getElementById("width").value),
+    height: Number(document.getElementById("height").value),
+    steps: Number(document.getElementById("steps").value),
+    cfg: Number(document.getElementById("cfg").value),
+    seed: Number(document.getElementById("seed").value),
+    sampler: document.getElementById("sampler").value,
+    character_id: state.characterId,
+    lora_stack: currentLoraStack(),
+    prompt_format: document.getElementById("promptFormat").value,
+    eject_after_use: ejectAfterUse(),
+    ...fixedPrompts(),
+  };
+}
+
+document.getElementById("generateBtn").onclick = async () => {
   try {
+    const body = imageRequestBody();
+    body.user_input = document.getElementById("userInput").value;
     await saveModelPrefs();
     const job = await api("/api/image/jobs", {
       method: "POST",
-      body: JSON.stringify({
-        provider_id: document.getElementById("provider").value,
-        checkpoint: document.getElementById("checkpoint").value || null,
-        vae: document.getElementById("vae").value || null,
-        positive_prompt: document.getElementById("positive").value,
-        negative_prompt: document.getElementById("negative").value,
-        user_input: document.getElementById("userInput").value,
-        width: Number(document.getElementById("width").value),
-        height: Number(document.getElementById("height").value),
-        steps: Number(document.getElementById("steps").value),
-        cfg: Number(document.getElementById("cfg").value),
-        seed: Number(document.getElementById("seed").value),
-        sampler: document.getElementById("sampler").value,
-        character_id: state.characterId,
-        lora_stack: currentLoraStack(),
-        prompt_format: document.getElementById("promptFormat").value,
-        eject_after_use: ejectAfterUse(),
-      }),
+      body: JSON.stringify(body),
     });
     state.imageJobId = job.job_id;
     const finished = await waitForImageJob(job.job_id);
@@ -855,11 +1013,12 @@ document.getElementById("generateBtn").onclick = async () => {
     const listed = await api("/api/image/results");
     const match = (listed.results || []).find((item) => item.job_id === job.job_id);
     const result = match ? await api(`/api/image/results/${match.result_id}`) : finished;
+    // 生成した画像が一覧に出るよう、除外表示は解除する。
+    document.getElementById("showExcluded").checked = false;
     state.result = result;
     document.getElementById("progress").textContent = finished.status;
     setProgress("imageProgressBlock", "imageProgressBar", "imageProgressLabel", 1, finished.status);
     document.getElementById("resultMeta").textContent = JSON.stringify(result.metadata || {}, null, 2);
-    document.getElementById("resultNote").textContent = "3Dモデルの生成が完了する前の画像結果です。";
     if (result.result_id) showImagePreview(result.result_id);
     await refreshResults();
     await refreshGpuStatus();
@@ -886,19 +1045,16 @@ document.getElementById("cancelImageBtn").onclick = async () => {
 async function generateCurrentMultiview() {
   const generated = await api(`/api/multiview/sessions/${state.sessionId}/generate`, {
     method: "POST",
-    body: JSON.stringify({
-      provider_id: document.getElementById("provider").value,
-      positive_prompt: document.getElementById("positive").value,
-      negative_prompt: document.getElementById("negative").value,
-      character_id: state.characterId,
-      eject_after_use: ejectAfterUse(),
-    }),
+    body: JSON.stringify(imageRequestBody()),
   });
+  // 生成した画像が一覧に出るよう、除外表示は解除する。
+  document.getElementById("showExcluded").checked = false;
   state.result = generated.generation;
   state.mvResultId = generated.result_id;
   state.mvApproved = false;
   document.getElementById("progress").textContent = generated.view.view_id;
   setProgress("imageProgressBlock", "imageProgressBar", "imageProgressLabel", 1, generated.view.view_id);
+  await refreshResults();
   if (generated.generation && generated.generation.result_id) {
     showImagePreview(generated.generation.result_id);
   }
@@ -949,16 +1105,8 @@ document.getElementById("reopenViewBtn").onclick = async () => {
 };
 
 document.getElementById("approveBtn").onclick = async () => {
-  if (!state.characterId || !state.result || !state.result.image_path) return;
-  await api(`/api/characters/${state.characterId}/references`, {
-    method: "POST",
-    body: JSON.stringify({
-      image_path: state.result.image_path,
-      view_id: "front",
-      approved: true,
-    }),
-  });
-  await loadCharacter(state.characterId);
+  if (!state.result || !state.result.image_path) return;
+  await saveReference(state.result.image_path, "front", true);
 };
 
 document.getElementById("prepare3dBtn").onclick = async () => {
@@ -1018,11 +1166,10 @@ document.getElementById("generate3dBtn").onclick = async () => {
       progress: job.progress,
     }, null, 2);
     setProgress("threedProgressBlock", "threedProgressBar", "threedProgressLabel", 1, job.status);
-    document.getElementById("resultNote").textContent = "3Dモデルの生成が完了しました！";
+    document.getElementById("threedNote").textContent = "3Dモデルの生成が完了しました！";
     const glb = currentGlbArtifact();
     if (glb) await loadPreview(glb.artifact_id);
     await refreshGpuStatus();
-    setPage("image");
   } catch (error) {
     document.getElementById("threedProgress").textContent = String(error);
     setProgress("threedProgressBlock", "threedProgressBar", "threedProgressLabel", 0, String(error));

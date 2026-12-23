@@ -7,6 +7,15 @@ from typing import Any
 
 from modelforge.prompt.formatter import format_prompt, negative_for_view
 
+# 1 枚の中に複数の立ち姿を並べさせる語。LLM の出力からは取り除く。
+_SHEET_TERMS = re.compile(
+    r"\b(?:(?:character|model|reference|design)\s*sheets?|turn[\s-]?arounds?"
+    r"|multiple\s+views?|multi[\s-]?views?)\b",
+    re.IGNORECASE,
+)
+# 顔アップでは使えない、全身の立ち絵向けの語。
+_FULL_BODY_TERMS = re.compile(r"full[\s-]?body|standing", re.IGNORECASE)
+
 
 class PromptComposer:
     """最終プロンプトを組み立てる。LLM 出力を無条件採用しない。"""
@@ -49,11 +58,14 @@ class PromptComposer:
         user_explicit = _drop_conflicts(user_explicit, identity_lock)
         fixed_positive = _drop_conflicts(fixed_positive, identity_lock)
         llm_positive = _drop_conflicts(llm_positive, identity_lock)
+        # LLM が足したシート指定は、1 枚立ち絵の固定指定と矛盾するので除く。
+        llm_positive = _strip_sheet_terms(llm_positive)
         parts: list[str] = []
         for group in (
+            # CLIP は後ろが切り捨てられるので、固定指定を先頭に置く。
+            [fixed_positive] if fixed_positive else [],
             lock_phrases,
             [user_explicit] if user_explicit else [],
-            [fixed_positive] if fixed_positive else [],
             [llm_positive] if llm_positive else [],
             trigger_words,
         ):
@@ -62,11 +74,18 @@ class PromptComposer:
                     parts.append(item)
 
         positive = _dedupe_prompt(", ".join(parts))
+        # 顔アップのビューでは、全身や立ち姿の指定を外す。
+        if view_id == "face_closeup":
+            positive = ", ".join(
+                item
+                for item in positive.split(", ")
+                if not _FULL_BODY_TERMS.search(item)
+            )
         negative_parts = []
-        if request.get("user_negative"):
-            negative_parts.append(str(request["user_negative"]).strip())
         if fixed_negative:
             negative_parts.append(fixed_negative)
+        if request.get("user_negative"):
+            negative_parts.append(str(request["user_negative"]).strip())
         llm_negative = negative_for_view(llm_payload, view_id) if llm_payload else ""
         if auto_negative and llm_negative:
             negative_parts.append(llm_negative)
@@ -87,6 +106,15 @@ class PromptComposer:
             "character_identity": llm_payload.get("character_identity") or {},
             "uncertainties": llm_payload.get("uncertainties") or [],
         }
+
+
+def _strip_sheet_terms(text: str) -> str:
+    """シート系の語だけを消し、同じ句に残る説明は保つ。"""
+    cleaned = (
+        " ".join(_SHEET_TERMS.sub(" ", item).split()) for item in text.split(",")
+    )
+    # 語を消して空になった句は残さない。
+    return ", ".join(item for item in cleaned if item)
 
 
 def _dedupe_prompt(text: str) -> str:

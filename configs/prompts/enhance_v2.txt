@@ -180,7 +180,8 @@ Never add or remove accessories between views.
 
 Unless the user specifies otherwise, use:
 
-- Clean character model sheet
+- One image per view: a single standing illustration of exactly one character
+- Never write "character sheet", "model sheet", "reference sheet", "turnaround" or "multiple views" into positive_prompt
 - Plain white or neutral background
 - Consistent orthographic-like camera presentation
 - Full-body framing for directional views

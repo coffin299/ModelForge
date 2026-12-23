@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ModelForge</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261223g">
+  <link rel="stylesheet" href="/static/styles.css?v=20261223j">
 </head>
 <body>
   <div class="app">
@@ -91,6 +91,7 @@
                   <button class="ghost" id="refreshRefs">全て確認</button>
                 </div>
                 <div class="thumbs" id="referenceThumbs"></div>
+                <p class="muted" id="referenceStatus">右の生成アセットを枠へドラッグすると、その方向の参照画像になります。</p>
               </div>
 
               <div class="card">
@@ -171,6 +172,12 @@
                 <label>追加の指示（任意）
                   <textarea id="userInput" placeholder="参照の雰囲気や構図があれば入力してください"></textarea>
                 </label>
+                <label>固定プロンプト（強化しても消えません）
+                  <textarea id="fixedPositive">solo, full body, standing, single character standing illustration, simple white background</textarea>
+                </label>
+                <label>固定ネガティブプロンプト
+                  <textarea id="fixedNegative">multiple views, character sheet, reference sheet, model sheet, turnaround, multiple characters, split screen, comic</textarea>
+                </label>
                 <div class="row">
                   <label><input id="autoNegative" type="checkbox" checked> ネガティブプロンプトを自動生成</label>
                   <label><input id="userPriority" type="checkbox" checked> ユーザー指定を最優先</label>
@@ -200,24 +207,20 @@
               </div>
             </div>
 
-            <div class="card">
+            <div class="card asset-panel">
               <div class="row spread">
-                <h3>3Dキャラクタープレビュー</h3>
-                <span class="status-pill" id="readyBadge">準備完了</span>
+                <h3>生成アセット</h3>
+                <span class="muted">ドラッグして参照画像へ</span>
               </div>
-              <div class="preview-tabs" id="previewTabs">
-                <button class="active" data-preview="3d">3Dビュー</button>
-                <button data-preview="mesh">メッシュ情報</button>
-                <button data-preview="texture">テクスチャ確認</button>
+              <div class="preview-stage">
+                <img id="preview" class="hidden" alt="生成プレビュー">
               </div>
-              <div class="preview-wrap">
-                <div class="preview-stage">
-                  <div id="viewer"></div>
-                  <img id="preview" class="hidden" alt="生成プレビュー">
-                </div>
-                <div class="preview-strip" id="previewStrip"></div>
+              <div class="row asset-actions">
+                <button class="ghost" id="excludeAssetBtn">一覧から除外</button>
+                <button class="ghost danger" id="deleteAssetBtn">画像を削除</button>
+                <label><input type="checkbox" id="showExcluded"> 除外した画像を表示</label>
               </div>
-              <pre id="meshStats" class="log hidden"></pre>
+              <div class="asset-grid" id="previewStrip"></div>
               <pre id="resultMeta" class="hidden"></pre>
               <div class="footer-actions">
                 <div>
@@ -230,12 +233,6 @@
                   <button class="ghost" id="approveNextViewBtn">承認して次方向を生成</button>
                   <button class="ghost" id="rejectViewBtn">ビューを却下</button>
                   <button class="ghost" id="reopenViewBtn">却下ビューを再生成</button>
-                  <button class="ghost" id="openBlenderBtn">Blenderで開く</button>
-                  <select id="exportFormat">
-                    <option value="fbx">FBX</option>
-                    <option value="glb">GLB</option>
-                  </select>
-                  <button class="ghost" id="exportBtn">エクスポート</button>
                   <button class="primary" id="nextBtn">次へ →</button>
                 </div>
               </div>
@@ -244,9 +241,11 @@
         </section>
 
         <section class="page" id="page-threed">
+          <div class="split">
           <div class="card stack">
             <h3>3D生成</h3>
             <p class="muted">参照画像は独立ファイルとして渡します。コンタクトシートは使いません。</p>
+            <div class="thumbs" id="threedReferenceThumbs"></div>
             <label class="field">3D Provider
               <select id="threedProvider">
                 <option value="hunyuan3d-2mv">Hunyuan3D-2mv</option>
@@ -273,6 +272,34 @@
               <div class="bar"><span id="threedProgressBar"></span></div>
             </div>
             <pre id="threedProgress" class="log"></pre>
+          </div>
+
+          <div class="card">
+            <div class="row spread">
+              <h3>3Dキャラクタープレビュー</h3>
+              <span class="status-pill" id="readyBadge">準備完了</span>
+            </div>
+            <div class="preview-tabs" id="previewTabs">
+              <button class="active" data-preview="3d">3Dビュー</button>
+              <button data-preview="mesh">メッシュ情報</button>
+              <button data-preview="texture">テクスチャ確認</button>
+            </div>
+            <div class="preview-stage">
+              <div id="viewer"></div>
+            </div>
+            <pre id="meshStats" class="log hidden"></pre>
+            <div class="footer-actions">
+              <div class="muted" id="threedNote">3Dを生成するとここに表示します。</div>
+              <div class="row">
+                <button class="ghost" id="openBlenderBtn">Blenderで開く</button>
+                <select id="exportFormat">
+                  <option value="fbx">FBX</option>
+                  <option value="glb">GLB</option>
+                </select>
+                <button class="ghost" id="exportBtn">エクスポート</button>
+              </div>
+            </div>
+          </div>
           </div>
         </section>
 
@@ -374,6 +401,8 @@
             <p>低 VRAM 環境では、使用後にモデルを eject してから次のモデルを読み込みます。</p>
             <p>Eject に失敗した場合は次のモデルを載せず、手動で外せるまで停止します。</p>
             <p>複数視点は直前の画像を承認してから次方向を生成します。3D 入力には承認済み画像だけを使います。</p>
+            <p>画像生成の右側にある生成アセットを参照画像の枠へドラッグすると、その方向の承認済み参照になり、3D 生成の入力に入ります。枠の × で外せます（画像は削除しません）。</p>
+            <p>生成アセットの「一覧から除外」は表示から隠すだけで、「除外した画像を表示」から戻せます。「画像を削除」は画像ファイルを消し、その画像を使う参照も外します。元に戻せません。</p>
             <p>承認して次方向を生成すると、同じセッションの次ビューへ進みます。</p>
             <p>学習は LoRA 管理から開始とキャンセルができます。MODELFORGE_LORA_TRAINER に学習 Worker を指定してください。</p>
             <p>画像モデルと LLM はファイルパスで指定し、選択内容を保存します。外部サーバが無ければ、選択した GGUF で llama-server を起動します。</p>
@@ -447,6 +476,6 @@
       }
     }
   </script>
-  <script type="module" src="/static/app.js?v=20261223g"></script>
+  <script type="module" src="/static/app.js?v=20261223j"></script>
 </body>
 </html>

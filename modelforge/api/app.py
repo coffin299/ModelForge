@@ -35,6 +35,7 @@ from modelforge.env_settings import current_api_token, public_env_status, save_e
 from modelforge.setup_state import load_setup, registry_payload, save_setup
 from modelforge.gpu.manager import GpuResourceManager
 from modelforge.gpu.residency import ModelResidencyController
+from modelforge.image.assets import AssetService
 from modelforge.image.generation import GenerationManager
 from modelforge.image.router import ProviderRouter
 from modelforge.image.scan import scan_models
@@ -48,6 +49,7 @@ from modelforge.blender.service import BlenderService
 from modelforge.storage import ensure_storage_dirs
 from modelforge.ui_prefs import load_ui_prefs, save_ui_prefs
 from modelforge.threed.generation import ThreeDGenerationManager
+from modelforge.threed.inputs import VIEW_FILE_NAMES
 from modelforge.training.caption import CaptionGenerator
 from modelforge.training.dataset import DatasetBuilder
 from modelforge.training.evaluator import TrainingEvaluator
@@ -92,6 +94,8 @@ class GenerateRequest(BaseModel):
     lora_stack: list[dict[str, Any]] = Field(default_factory=list)
     character_id: str | None = None
     prompt_format: str = "hybrid"
+    fixed_positive: str = ""
+    fixed_negative: str = ""
     llm_payload: dict[str, Any] = Field(default_factory=dict)
     eject_after_use: bool | None = None
     init_image: str | None = None
@@ -111,6 +115,13 @@ class ReferenceRequest(BaseModel):
     image_path: str
     view_id: str | None = None
     approved: bool = False
+    # 同じ方向の以前の承認を外して、この画像に入れ替える。
+    replace: bool = False
+
+
+class AssetExcludeRequest(BaseModel):
+    # false なら除外した画像を一覧へ戻す。
+    excluded: bool = True
 
 
 class LoraRegisterRequest(BaseModel):
@@ -221,6 +232,7 @@ def create_app() -> FastAPI:
         },
     )
     characters = CharacterService(db, config)
+    assets = AssetService(db, config, characters)
     loras = LoraService(db, config)
     generation = GenerationManager(config, db, gpu, characters, loras, residency)
     multiview = MultiViewService(db, generation, characters)
@@ -450,17 +462,16 @@ def create_app() -> FastAPI:
         return await generation.cancel_active(job_id)
 
     @app.get("/api/image/results")
-    async def list_results(limit: int = 24):
-        rows = db.query(
-            """
-            SELECT result_id, job_id, image_path, approved, created_at
-            FROM generation_results
-            ORDER BY created_at DESC
-            LIMIT ?
-            """,
-            (max(1, min(limit, 100)),),
-        )
-        return {"results": rows}
+    async def list_results(limit: int = 24, excluded: bool = False):
+        return {"results": assets.list_results(limit, excluded)}
+
+    @app.post("/api/image/results/{result_id}/exclude")
+    async def exclude_result(result_id: str, body: AssetExcludeRequest):
+        return assets.set_excluded(result_id, body.excluded)
+
+    @app.delete("/api/image/results/{result_id}")
+    async def delete_result(result_id: str):
+        return assets.delete(result_id)
 
     @app.get("/api/image/results/{result_id}")
     async def get_result(result_id: str):
@@ -654,11 +665,19 @@ def create_app() -> FastAPI:
 
     @app.post("/api/characters/{character_id}/references")
     async def add_reference(character_id: str, body: ReferenceRequest):
+        replace_view_ids: tuple[str, ...] = ()
+        # left と left_side のような別名も、同じ方向として入れ替える。
+        if body.replace and body.approved:
+            file_name = VIEW_FILE_NAMES.get(str(body.view_id))
+            replace_view_ids = tuple(
+                view_id for view_id, name in VIEW_FILE_NAMES.items() if name == file_name
+            )
         return characters.add_reference(
             character_id,
             body.image_path,
             view_id=body.view_id,
             approved=body.approved,
+            replace_view_ids=replace_view_ids,
         )
 
     @app.get("/api/references/{reference_id}/file")

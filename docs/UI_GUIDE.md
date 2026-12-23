@@ -47,7 +47,10 @@ This guide describes each ModelForge UI item in Japanese and English.
 | 参照ベース（推奨） | 参照画像を優先します。 | Prioritizes reference images. |
 | キャラクター適応 | 保存済みキャラクター設定を優先します。 | Prioritizes the saved character profile. |
 | Blender連携用 | 参照とキャラクター設定の両方を使い、後段の 3D / Blender へつなぎます。 | Uses both references and character settings for later 3D / Blender work. |
-| 参照画像（6方向） | 正面、斜め、左右、背面、顔の参照を表示します。 | Shows front, three-quarter, side, back, and face references. |
+| 参照画像（6方向） | 正面、斜め、左右、背面、顔の承認済み参照を表示します。生成アセットをドロップすると、その方向の参照に入れ替えます。× で参照から外します（画像は削除しません）。3D 生成画面にも同じ枠があります。 | Shows the approved front, three-quarter, side, back, and face references. Dropping a generated asset replaces that direction. × removes it from the references without deleting the image. The 3D page shows the same slots. |
+| 生成アセット | 生成した画像の一覧（新しい順に最大 24 件）です。クリックで拡大し、参照画像の枠へドラッグします。キャラクター未選択でドロップすると、名前を聞いて作成します。 | Lists generated images (up to 24, newest first). Click to enlarge, drag onto a reference slot. Dropping without a selected character asks for a name and creates one. |
+| 一覧から除外 / 除外した画像を表示 | 表示中の画像を一覧から隠します。画像と参照は残ります。除外表示に切り替えると「一覧へ戻す」で戻せます。 | Hides the shown image from the list. The file and references stay. Switch to the excluded view to restore it. |
+| 画像を削除 | 確認のうえ表示中の画像ファイルを削除し、その画像を使う参照を外します。元に戻せません。ジョブ履歴は残ります。 | After confirmation, deletes the shown image file and unapproves references that use it. This cannot be undone. Job history remains. |
 | 全て確認 | 参照画像を再読み込みします。 | Reloads reference images. |
 | 生成モデル | 画像生成 Provider です。ローカル Diffusers はこのアプリが Worker を起動します。Forge などは起動済み URL に接続します。 | Image provider. Local Diffusers starts a worker in this app. Forge and similar tools connect to a URL you start. |
 | Checkpoint | 画像生成モデルのファイルパスです。一覧から選ぶか直接入力し、選択内容を保存します。名前指定は対応拡張子が必須です。削除済みパスや不正値は空に戻します。ローカル Diffusers は SD 1.5 / SDXL の単一ファイルが必要で、3D モデルは一覧に出しません。 | Image checkpoint file path. Pick from the list or type a path. Name-only values must use a supported suffix. The selection is saved. Missing or invalid saved paths are cleared. Local Diffusers needs a single-file SD 1.5 / SDXL checkpoint; 3D models are not listed. |
@@ -59,7 +62,8 @@ This guide describes each ModelForge UI item in Japanese and English.
 | プロンプト強化 / プロンプトを強化 | LLM でプロンプトを拡張します。進行中はプログレスバーを表示します。 | Enhances prompts with the LLM. A progress bar is shown while it runs. |
 | Light / Balanced / Creative | 拡張の強さです。 | Enhancement strength. |
 | Danbooru Tags / Natural Language / Hybrid | 最終プロンプトの書き方です。 | Final prompt style. |
-| 追加の指示 | 生成したい内容の説明です。 | Extra instructions for the shot. |
+| 追加の指示 | 生成したい内容の説明です。Positive 欄が空のときは、これで生成します。 | Extra instructions for the shot. Used for generation when the positive field is empty. |
+| 固定プロンプト / 固定ネガティブプロンプト | 強化と生成の両方に毎回付けます。既定は 1 枚の全身立ち絵の指定です。顔アップのビューでは全身と立ち姿の指定を外します。編集した内容は再読み込みで既定に戻ります。 | Added on every enhance and generation. Defaults describe one full-body standing illustration. Full-body and standing terms are dropped for the face close-up view. Edits revert to the defaults after a reload. |
 | ネガティブプロンプトを自動生成 | Negative Prompt を自動で作ります。 | Builds the negative prompt automatically. |
 | ユーザー指定を最優先 | ユーザー入力を Composer で優先します。 | Keeps user-specified text first. |
 | 画像を生成 | ジョブを開始し、完了まで待ちます。進行状況はプログレスバーで表示します。 | Starts a job and waits until it finishes. Progress is shown on a bar. |
@@ -74,12 +78,15 @@ This guide describes each ModelForge UI item in Japanese and English.
 
 ## Preview / プレビュー
 
+3D キャラクタープレビューは 3D 生成画面にあります。参照セットへ追加と次へは画像生成画面にあります。<br>
+The 3D character preview is on the 3D Generation page. Add to Reference Set and Next are on the Image Generation page.
+
 | Item / 項目 | 日本語 | English |
 | --- | --- | --- |
 | 3Dビュー | GLB を回転・拡大して確認します。 | Orbits and zooms the GLB preview. |
 | メッシュ情報 | 頂点数などの検査結果を表示します。 | Shows mesh inspection stats. |
 | テクスチャ確認 | 生成結果の見た目を確認します。 | Reviews the generated appearance. |
-| 参照セットへ追加 | 生成画像をキャラクター参照へ追加します。 | Adds the image to the character Reference Set. |
+| 参照セットへ追加 | 表示中の生成画像を正面の参照にします。以前の正面参照は承認が外れます。 | Sets the shown image as the front reference. The previous front reference is unapproved. |
 | Blenderで開く | 作業コピーを外部 Blender で開きます。 | Opens a working copy in external Blender. |
 | エクスポート | FBX または GLB を出力します。 | Exports FBX or GLB. |
 | 次へ | 3D 生成画面へ進みます。 | Continues to 3D generation. |

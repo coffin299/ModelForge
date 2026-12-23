@@ -95,7 +95,7 @@ Composer の優先順位:
 4. LLM 補完
 5. モデル別 Formatter
 
-LLM 出力は JSON Schema で検証する。失敗時はユーザー入力を保持する。生成入口でも `llm_payload` を検証し、未検証 JSON は Provider へ渡さない。`positive_prompt` を指定しても Composer 結果を正とし、Identity Lock と矛盾する髪色・目色・衣装・髪型・体型・アクセサリは下位句から除く。衣装はトークン1語の重なりでは残さず、リスト外の色語や `長い髪` も矛盾として扱う。negative 内の Lock 打ち消しも除く。存在しない `character_id` は拒否する。
+LLM 出力は JSON Schema で検証する。失敗時はユーザー入力を保持する。生成入口でも `llm_payload` を検証し、未検証 JSON は Provider へ渡さない。`llm_payload` が無い生成では `positive_prompt` を `user_input` より優先する。固定プロンプト（`fixed_positive` / `fixed_negative`）は先頭に置き、LLM 出力の `character sheet`、`model sheet`、`turnaround`、`multiple views` などは除く。`face_closeup` では全身と立ち姿の句を外す。`positive_prompt` を指定しても Composer 結果を正とし、Identity Lock と矛盾する髪色・目色・衣装・髪型・体型・アクセサリは下位句から除く。衣装はトークン1語の重なりでは残さず、リスト外の色語や `長い髪` も矛盾として扱う。negative 内の Lock 打ち消しも除く。存在しない `character_id` は拒否する。
 
 ## 7. GPU と低 VRAM
 
@@ -152,4 +152,8 @@ py -3.11 -m modelforge serve
 既定のループバック待ち受けはローカル専用で、トークン未設定の外部公開はしない。`--host 0.0.0.0` などループバック以外で待ち受ける場合は `MODELFORGE_API_TOKEN` が必要。外部 bind 時は、このマシンの LAN IP とホスト名を Host 許可へ足す。`MODELFORGE_ALLOWED_HOSTS` で追加 Host を指定できる。`evil.example` のような別名 Host は拒否する。トークン設定時は `/api/` と `/docs` に `Authorization: Bearer` または `X-ModelForge-Token` が必要。比較は定数時間で行う。モデルスキャンは `models` / `loras` / `llm` 配下だけを許可し、解決後にルート外へ出るシンボリックリンクは数えない。`.env*`、`.envrc`、`id_rsa`、`credentials.json` は読み込み拒否する。URL の認証情報・クエリの値・フラグメントは応答とエラー文で伏せ、マスク済み URL の再保存では既存値を残し、伏せ字を残した編集は拒否する。不正なポートの URL は保存前に拒否する。
 
 画像生成は `/api/image/jobs` で開始し、job_id を返してからキャンセルできるようにする。Worker の setsid 子孫と、subreaper 配下へ付け替わった子孫は PID と開始時刻で残存確認する。引き取ったゾンビは Popen の子を横取りせず waitpid し、ゾンビを生存とはみなさない。孫が残っているときは stopped と申告しない。subreaper は Popen より前に有効化し、直近の起動から短い間と、停止を確認できていない Worker がある間は外さない。付け替わった孤児の帰属は監視の速さではなく開始時刻（Worker 起動から停止確認まで）で判定し、停止は 2 回続けて確認する。学習は queued で返し、終了時に `finish("training")` で GPU ロックを返す。複数視点は承認後に同じセッションで次方向を生成する。承認済み結果の `image_path` が空なら参照画像として渡さない。
+
+生成アセットを参照画像の枠へ置くと、`POST /api/characters/{id}/references` へ `approved` と `replace` を送る。`replace` は同じ方向（`left` と `left_side` などの別名を含む）の承認を外してから追加する。行と画像は削除しない。3D 入力は承認済み参照だけを使う。複数視点の承認は従来どおり追加のみで、同じ方向に承認済み参照があれば先のものを使う。
+
+除外は `POST /api/image/results/{id}/exclude` で `metadata_json` の `excluded` を切り替える（DB の列は増やさない）。一覧は `GET /api/image/results?excluded=` で分ける。削除は `DELETE /api/image/results/{id}` で、許可ルート内の画像ファイルだけを消し、全キャラクターの該当参照の承認を外し、複数視点結果の `image_path` を空にしてから結果の行を削除する。ジョブ履歴は残す。
 

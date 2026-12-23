@@ -106,10 +106,16 @@ class CharacterService:
         image_path: str,
         view_id: str | None = None,
         approved: bool = False,
+        replace_view_ids: tuple[str, ...] = (),
     ) -> dict[str, Any]:
         self.get(character_id)
         path = resolve_user_path(image_path, self.config)
         validate_image_file(path)
+        # 検証を通ってから、同じ方向の以前の承認を外す。行と画像は残す。
+        if replace_view_ids:
+            for item in self.list_references(character_id):
+                if item.get("approved") and item.get("view_id") in replace_view_ids:
+                    self.set_reference_approved(item["reference_id"], False)
         existing = self.db.query_one(
             """
             SELECT * FROM character_references
@@ -180,6 +186,17 @@ class CharacterService:
                 self.set_reference_approved(item["reference_id"], approved)
                 updated += 1
         return updated
+
+    def unapprove_image(self, image_path: str) -> int:
+        """全キャラクターで、この画像を使う承認済み Reference を外す。"""
+        target = Path(image_path).resolve()
+        removed = 0
+        for item in self.db.query("SELECT * FROM character_references WHERE approved = 1"):
+            # 保存時の表記が違っても、同じファイルなら対象にする。
+            if Path(item["image_path"]).resolve() == target:
+                self.set_reference_approved(item["reference_id"], False)
+                removed += 1
+        return removed
 
     def list_references(self, character_id: str) -> list[dict[str, Any]]:
         return self.db.query(

@@ -102,11 +102,18 @@ class GenerationManager:
         if llm_payload:
             # 未検証の LLM JSON は Provider へ渡さない。
             validate_prompt_payload(llm_payload)
+        user_input = str(request.get("user_input") or "")
+        positive_prompt = str(request.get("positive_prompt") or "")
+        # LLM JSON が無ければ Positive 欄が正。追加の指示で強化結果を置き換えない。
+        if llm_payload:
+            base_text = user_input or positive_prompt
+        else:
+            base_text = positive_prompt or user_input
         composed = self.composer.compose(
             {
                 "llm_payload": llm_payload,
                 "identity_lock": identity_lock,
-                "user_input": request.get("user_input") or request.get("positive_prompt") or "",
+                "user_input": base_text,
                 "fixed_positive": request.get("fixed_positive", ""),
                 "fixed_negative": request.get("fixed_negative", ""),
                 "user_negative": request.get("negative_prompt", ""),
