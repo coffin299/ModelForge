@@ -39,6 +39,7 @@ def download_http(
     on_progress: ProgressCallback | None = None,
     validate_url: UrlValidator | None = None,
     max_bytes: int | None = None,
+    check_abort: Callable[[], None] | None = None,
 ) -> Path:
     """URL から destination へストリーミング保存する。"""
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -47,6 +48,9 @@ def download_http(
 
     # 指定回数まで再開可能な取得を試す。
     for attempt in range(1, retries + 1):
+        # キャンセルや期限切れなら、次の試行を始めない。
+        if check_abort is not None:
+            check_abort()
         try:
             _download_once(
                 url=url,
@@ -57,6 +61,7 @@ def download_http(
                 on_progress=on_progress,
                 validate_url=validate_url,
                 max_bytes=max_bytes,
+                check_abort=check_abort,
             )
             return destination
         except RejectedDownload:
@@ -83,6 +88,7 @@ def _download_once(
     on_progress: ProgressCallback | None = None,
     validate_url: UrlValidator | None = None,
     max_bytes: int | None = None,
+    check_abort: Callable[[], None] | None = None,
 ) -> None:
     """1 回分の取得。途中ファイルがあれば Range で再開する。"""
     request_headers = dict(headers)
@@ -130,6 +136,9 @@ def _download_once(
                     # 空チャンクは keep-alive の可能性があるので飛ばす。
                     if not chunk:
                         continue
+                    # 長い取得の途中でもキャンセルを効かせる。
+                    if check_abort is not None:
+                        check_abort()
                     # 宣言サイズが無い応答でも、上限を超えたら打ち切る。
                     _check_size(downloaded + len(chunk), max_bytes)
                     handle.write(chunk)

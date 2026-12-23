@@ -124,8 +124,9 @@ function syncSelectValue(selectId, inputId) {
   if (select.value) input.value = select.value;
 }
 
-async function refreshEngineStatus() {
-  const status = await api("/api/engines");
+async function refreshEngineStatus(refresh = false) {
+  // 手動更新のときだけ、キャッシュを使わず確認し直す。
+  const status = await api(refresh ? "/api/engines?refresh=true" : "/api/engines");
   const box = document.getElementById("engineStatus");
   if (box) box.textContent = JSON.stringify(status, null, 2);
   return status;
@@ -159,7 +160,10 @@ async function refreshLlmStatus() {
         : "ローカル LLM 起動可能";
     } else {
       state.llmProvider = "mock";
-      document.getElementById("llmStatus").textContent = "LLM 未接続 / mock を使用";
+      // 別モデルのサーバに繋がっている場合は、理由も表示する。
+      document.getElementById("llmStatus").textContent = status.detail
+        ? `${status.detail} mock を使用`
+        : "LLM 未接続 / mock を使用";
     }
   } catch (error) {
     state.llmProvider = "mock";
@@ -1123,9 +1127,21 @@ document.getElementById("backupBlendBtn").onclick = async () => {
 };
 
 document.getElementById("refreshGpuBtn").onclick = () => refreshGpuStatus();
-document.getElementById("refreshEngineBtn").onclick = () => refreshEngineStatus().catch((error) => {
+document.getElementById("refreshEngineBtn").onclick = () => refreshEngineStatus(true).catch((error) => {
   document.getElementById("engineInstallStatus").textContent = String(error);
 });
+document.getElementById("cancelEngineBtn").onclick = async () => {
+  const statusNode = document.getElementById("engineInstallStatus");
+  try {
+    const result = await api("/api/engines/install/cancel", { method: "POST" });
+    // 停止できたかは導入の応答で確定するので、ここでは要求だけを伝える。
+    statusNode.textContent = result.cancel_requested
+      ? "キャンセルを要求しました。停止を確認しています。"
+      : "実行中の導入はありません。";
+  } catch (error) {
+    statusNode.textContent = String(error);
+  }
+};
 document.getElementById("installEngineBtn").onclick = async () => {
   const statusNode = document.getElementById("engineInstallStatus");
   if (!document.getElementById("acceptEngineInstall").checked) {

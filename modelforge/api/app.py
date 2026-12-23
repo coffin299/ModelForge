@@ -25,6 +25,7 @@ from modelforge.download.manager import download_model
 from modelforge.errors import ModelForgeError
 from modelforge.license_gate import DownloadConsent, ensure_download_allowed
 from modelforge.registry import get_model, load_registry
+from modelforge.engines.install_control import request_install_cancel
 from modelforge.engines.setup import engine_status, install_engines
 from modelforge.env_settings import current_api_token, public_env_status, save_env_settings
 from modelforge.setup_state import load_setup, registry_payload, save_setup
@@ -589,13 +590,12 @@ def create_app() -> FastAPI:
         return await llm_provider(None).get_status()
 
     @app.get("/api/engines")
-    async def engines_status():
+    async def engines_status(refresh: bool = False):
         # 独立 Python の import 確認は時間がかかるので、イベントループを止めない。
-        return await asyncio.to_thread(engine_status, config)
+        return await asyncio.to_thread(engine_status, config, refresh=refresh)
 
-    @app.post("/api/engines/install")
-    async def engines_install(request: Request, body: EngineInstallRequest):
-        # バイナリ取得と独立環境作成は、画面操作か API トークンに限る。
+    def _require_engine_operator(request: Request) -> None:
+        """エンジン導入の操作は、画面操作か API トークンに限る。"""
         token = current_api_token()
         csrf_ok = _env_csrf_ok(request)
         token_ok = bool(token) and _token_matches(request, token)
@@ -604,6 +604,17 @@ def create_app() -> FastAPI:
                 status_code=401,
                 detail="ローカル推論エンジンの導入には画面操作か API トークンが必要です。",
             )
+
+    @app.post("/api/engines/install/cancel")
+    async def engines_install_cancel(request: Request):
+        _require_engine_operator(request)
+        # 受け付けだけを返す。止まった結果は導入の応答で分かる。
+        return {"cancel_requested": request_install_cancel()}
+
+    @app.post("/api/engines/install")
+    async def engines_install(request: Request, body: EngineInstallRequest):
+        # バイナリ取得と独立環境作成は、画面操作か API トークンに限る。
+        _require_engine_operator(request)
         # 同意なしではバイナリ取得も独立環境作成もしない。
         return await asyncio.to_thread(
             install_engines,

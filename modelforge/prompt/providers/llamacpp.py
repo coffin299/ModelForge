@@ -15,6 +15,8 @@ from modelforge.engines.llama_runtime import (
     get_llama_runtime,
     is_models_response,
     llm_auth_headers,
+    match_model_id,
+    served_model_ids,
 )
 from modelforge.errors import ProviderError
 from modelforge.prompt.providers.base import PromptEnhancementProvider
@@ -42,6 +44,8 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
         self._was_loaded = False
         # 自分が起動したサーバを止めたかどうか。
         self._managed = False
+        # 接続先が実際に返したモデル ID。推論と unload の指定に使う。
+        self._served_id: str | None = None
 
     def _headers(self) -> dict[str, str]:
         return {"Content-Type": "application/json", **llm_auth_headers()}
@@ -73,7 +77,9 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
             # 404 など別サービスの応答は、LLM サーバとみなさない。
             server_running = is_models_response(response)
         except requests.RequestException:
+            response = None
             server_running = False
+        model_served = server_running and self._serves_model(runtime, response)
         config = load_config()
         model = self.inspect_model_file()
         can_start = bool(
@@ -81,15 +87,34 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
             and runtime.discover_executable(config) is not None
         )
         # サーバ未起動でも、GGUF と llama-server があればローカル推論できる。
-        available = server_running or can_start
-        return {
+        # 別モデルを載せたサーバが動いている場合は、使えるとみなさない。
+        available = model_served if server_running else can_start
+        status = {
             "provider_id": self.provider_id,
             "available": available,
             "server_running": server_running,
+            "model_served": model_served,
             "managed_ready": can_start,
             "loaded": self.loaded,
             "model": model,
         }
+        # 画面とエラーで理由が分かるようにする。
+        if server_running and not model_served:
+            status["detail"] = (
+                f"接続先の LLM サーバは指定モデル「{self.model_name}」を提供していません。"
+            )
+        return status
+
+    def _serves_model(self, runtime: Any, response: Any) -> bool:
+        """接続先が指定モデルを持つかを返す。自分で起動したサーバは起動内容で判断する。"""
+        if runtime.is_running() and runtime.base_url == self.base_url:
+            self._served_id = None
+            # パス未指定なら、起動済みの管理サーバをそのまま使う。
+            if not self.model_path:
+                return True
+            return runtime.model_path == str(Path(self.model_path).resolve())
+        self._served_id = match_model_id(served_model_ids(response), self.model_name)
+        return self._served_id is not None
 
     async def load_model(self, config: dict[str, Any]) -> dict[str, Any]:
         runtime = get_llama_runtime()
@@ -121,6 +146,13 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
         status = await self.get_status()
         if not status.get("server_running"):
             raise ProviderError("llama.cpp サーバに接続できません。")
+        # モデル無し・別モデル・型不正の応答は、ロード済みと申告しない。
+        if not status.get("model_served"):
+            self.loaded = False
+            raise ProviderError(
+                str(status.get("detail"))
+                + " llm.model_name か GGUF のファイル名を接続先と合わせてください。"
+            )
         self.loaded = True
         self._was_loaded = True
         return status
@@ -202,7 +234,7 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
                     requests.post,
                     url,
                     headers=self._headers(),
-                    json={"model": self.model_name},
+                    json={"model": self._served_id or self.model_name},
                     timeout=3,
                 )
                 # 成功応答なら VRAM 解放を依頼できたとみなす。
@@ -232,7 +264,7 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
 
     async def enhance(self, request: dict[str, Any]) -> str:
         payload = {
-            "model": self.model_name,
+            "model": self._served_id or self.model_name,
             "temperature": 0.2,
             "messages": [
                 {"role": "system", "content": request["system_prompt"]},

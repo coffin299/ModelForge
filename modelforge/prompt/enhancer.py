@@ -30,7 +30,10 @@ class PromptEnhancer:
     async def enhance(self, request: dict[str, Any]) -> dict[str, Any]:
         status = await self.provider.get_status()
         if not status.get("available"):
-            raise PromptError("LLM が停止しているためエンハンスできません。")
+            # モデル違いなどの理由があれば、そのまま伝える。
+            raise PromptError(
+                status.get("detail") or "LLM が停止しているためエンハンスできません。"
+            )
         system_prompt = self.system_prompts.load()
         user_prompt = _build_user_prompt(request)
         last_error: Exception | None = None

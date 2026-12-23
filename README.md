@@ -1,11 +1,15 @@
-![Moe Counter](https://count.getloli.com/@avatorBuild?theme=gelbooru&padding=7&offset=0&align=top&scale=1&pixelated=1&darkmode=0)
+<p align="center">
+  <img src="https://count.getloli.com/@avatorBuild?theme=gelbooru&padding=7&offset=0&align=top&scale=1&pixelated=1&darkmode=0" alt="Moe Counter">
+</p>
 
 # ModelForge
 
-[![CI](https://github.com/coffin299/ModelForge/actions/workflows/ci.yml/badge.svg)](https://github.com/coffin299/ModelForge/actions/workflows/ci.yml)
-[![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+<p align="center">
+  <a href="https://github.com/coffin299/ModelForge/actions/workflows/ci.yml"><img src="https://github.com/coffin299/ModelForge/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white" alt="Python"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License"></a>
+  <a href="https://fastapi.tiangolo.com/"><img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white" alt="FastAPI"></a>
+</p>
 
 ローカルの画像生成、プロンプト用 LLM、キャラクター管理、LoRA、3D、Blender をつなぐオーケストレーションアプリです。  
 モデル本体は Git に置かず、手元の Checkpoint / LoRA / GGUF をパスで指定して使います。
@@ -93,7 +97,9 @@ py -3.11 -m modelforge info hunyuan3d-2mv
 - 画像生成はジョブとして開始し、実行中にキャンセルできます
 - Checkpoint / VAE / LLM は一覧選択かパス入力で指定し、次回起動時に復元します
 - 設定画面でローカル推論エンジンを導入すると、Forge や外部 llama.cpp が無くても Diffusers 画像生成と GGUF の LLM 推論ができます
-- エンジンの取得は GitHub の許可ホストだけを使い、SHA-256 とサイズが一致した llama.cpp だけを展開します。pip は固定版を入れます
+- エンジンの取得は GitHub の許可ホストだけを使い、SHA-256 とサイズが一致した llama.cpp だけを展開します。pip は推移的依存まで固定した版だけを PyPI（GPU 版 torch は download.pytorch.org）から入れ、`PIP_*` 環境変数と pip 設定ファイルは使いません。社内ミラーは使えません
+- エンジン導入はキャンセルでき、2 時間で打ち切ります。失敗やキャンセル時は元の llama.cpp と Diffusers 環境へ戻します
+- 外部の LLM サーバは、`/models` が指定モデル（GGUF 名または `llm.model_name`）を返す場合だけ使います
 - `MODELFORGE_DIFFUSERS_PYTHON` で指定した環境は変更しません。`MODELFORGE_LLAMA_SERVER` は `llama-server` という名前の実行ファイルだけを受け付けます
 - llama-server を停止できない、または Diffusers の生成が実行中のときは Eject 成功にせず、次のモデルを載せません
 - Diffusers の入力は幅と高さ 64〜2048（8 の倍数）、steps 1〜150、CFG 0〜30、LoRA 8 個までです

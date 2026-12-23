@@ -55,6 +55,48 @@ def is_models_response(response: Any) -> bool:
     return isinstance(payload, dict) and ("data" in payload or "models" in payload)
 
 
+def served_model_ids(response: Any) -> list[str]:
+    """/models 応答のモデル ID を返す。形式が崩れていれば空。"""
+    try:
+        payload = response.json()
+    except ValueError:
+        return []
+    if not isinstance(payload, dict):
+        return []
+    # OpenAI 互換は data、llama-server は models も返す。
+    entries = payload.get("data") if "data" in payload else payload.get("models")
+    if not isinstance(entries, list):
+        return []
+    found: list[str] = []
+    for entry in entries:
+        # 辞書以外が混じる応答は信用しない。
+        if not isinstance(entry, dict):
+            return []
+        value = entry.get("id") or entry.get("model") or entry.get("name")
+        # 文字列の ID だけを数える。
+        if isinstance(value, str) and value.strip():
+            found.append(value)
+    return found
+
+
+def match_model_id(model_ids: list[str], expected: str) -> str | None:
+    """指定モデルと一致する ID を返す。パスと .gguf の違いは無視する。"""
+    wanted = _model_key(expected)
+    if not wanted:
+        return None
+    for model_id in model_ids:
+        if _model_key(model_id) == wanted:
+            return model_id
+    return None
+
+
+def _model_key(value: str) -> str:
+    """モデル ID を比較用の短い名前にそろえる。"""
+    # Windows のパス区切りも含め、末尾の名前だけを比べる。
+    name = str(value or "").strip().replace("\\", "/").rsplit("/", 1)[-1].casefold()
+    return name.removesuffix(".gguf")
+
+
 class LlamaRuntime:
     """自分で起動した llama-server だけを開始・停止する。"""
 

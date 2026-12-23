@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import itertools
 import os
 import signal
 import subprocess
@@ -28,6 +29,10 @@ _REAPER_STARTED = False
 # 有効化前から居た直下の子。初回だけ記録する。
 _INITIAL_CHILDREN: set[int] = set()
 _INITIAL_CAPTURED = False
+# 同じ tick に起動した Worker も区別できる起動順の連番。
+_ATTACH_SEQUENCE = itertools.count(1)
+# 停止確認済みの追跡記録を残す件数。
+_CLOSED_HISTORY = 8
 
 
 def process_group_kwargs() -> dict[str, Any]:
@@ -62,11 +67,17 @@ def attach_process_group(process: subprocess.Popen[str]) -> subprocess.Popen[str
     process._mf_seen_pids = set()  # type: ignore[attr-defined]
     # PID 再利用で別プロセスを殺さないよう、開始時刻も残す。
     process._mf_seen_starts = {}  # type: ignore[attr-defined]
+    # 開始時刻だけで推定した PID。他 Worker を除外する根拠にはしない。
+    process._mf_heuristic_pids = set()  # type: ignore[attr-defined]
     # Worker 本体の開始時刻を、付け替え子孫の下限にする（回収前なので必ず読める）。
     process._mf_attach_start = _posix_starttime(int(process.pid)) or "0"  # type: ignore[attr-defined]
+    # 同じ tick の Worker を起動順で区別する。
+    process._mf_attach_seq = next(_ATTACH_SEQUENCE)  # type: ignore[attr-defined]
     # 木全体の停止を確認した時刻。None の間は追跡窓を開けたままにする。
     process._mf_closed_tick = None  # type: ignore[attr-defined]
     register_owned_process(process)
+    # 終わった Worker の記録が溜まり続けないように捨てる。
+    _prune_tracked_processes()
     with _STATE_LOCK:
         _TRACKED_PROCESSES.append(process)
     # Linux では親死亡後の孤児を自分へ付け替え、後から辿れるようにする。
@@ -392,6 +403,9 @@ def _start_descendant_watcher(process: subprocess.Popen[str]) -> None:
         while idle_rounds < 5:
             # 停止判定は PID の記録とゾンビ回収も兼ねる。
             if process_group_stopped(process):
+                # 停止確認済みなら、次の Worker の孤児を拾わないようすぐ終える。
+                if getattr(process, "_mf_closed_tick", None) is not None:
+                    break
                 idle_rounds += 1
             else:
                 idle_rounds = 0
@@ -412,28 +426,39 @@ def _remember_descendants(process: subprocess.Popen[str]) -> None:
     if starts is None:
         starts = {}
         process._mf_seen_starts = starts  # type: ignore[attr-defined]
+    heuristic = getattr(process, "_mf_heuristic_pids", None)
+    if heuristic is None:
+        heuristic = set()
+        process._mf_heuristic_pids = heuristic  # type: ignore[attr-defined]
     root = int(getattr(process, "_mf_group_id", None) or process.pid)
     _remember_pid(seen, starts, root)
     if os.name == "nt":
         for pid in _windows_descendants(root):
             _remember_pid(seen, starts, int(pid))
         return
-    for pid in _posix_descendants(root):
-        _remember_pid(seen, starts, int(pid))
+    # 親子・グループ・セッション・cgroup で確かめられた PID は直接の証拠にする。
+    direct = set(_posix_descendants(root))
     # setsid 前なら、同じプロセスグループの PID も残す。
-    for pid in _posix_group_members(root):
-        _remember_pid(seen, starts, int(pid))
+    direct.update(_posix_group_members(root))
     # 同じセッションの PID も、setsid 前に残す。
-    for pid in _posix_session_members(root):
-        _remember_pid(seen, starts, int(pid))
-    # 既に見た PID の子も、親死亡前に拾う。
-    for pid in _posix_children_of(seen):
-        _remember_pid(seen, starts, int(pid))
-    # subreaper 配下へ付け替わった子孫も追跡対象へ入れる。
-    for pid in _adopted_worker_pids(process, include_dead=True):
-        _remember_pid(seen, starts, int(pid))
+    direct.update(_posix_session_members(root))
     # cgroup に残る子孫は、二重 fork 後でも同じ集合にいる。
-    for pid in _cgroup_member_pids(process):
+    direct.update(_cgroup_member_pids(process))
+    # 直接の子孫の子も、親死亡前に拾う。
+    direct.update(_posix_children_of(seen - heuristic))
+    for pid in direct:
+        _remember_pid(seen, starts, int(pid))
+        # 後から直接確認できた PID は推定から外す。
+        heuristic.discard(int(pid))
+    # subreaper 配下へ付け替わった子孫は、開始時刻による推定を含む。
+    guessed = set(_adopted_worker_pids(process, include_dead=True))
+    # 推定した PID の子も推定のまま追う。
+    if heuristic:
+        guessed.update(_posix_children_of(set(heuristic)))
+    for pid in guessed - direct:
+        # 直接記録済みの PID は推定へ格下げしない。
+        if pid not in seen:
+            heuristic.add(int(pid))
         _remember_pid(seen, starts, int(pid))
 
 
@@ -573,6 +598,10 @@ def _reopen_trace_window(process: subprocess.Popen[str]) -> None:
     """生存が見えたら、停止時刻の記録を取り消す。"""
     if getattr(process, "_mf_closed_tick", None) is not None:
         process._mf_closed_tick = None  # type: ignore[attr-defined]
+        # 剪定済みでも生存があれば、reaper の対象へ戻す。
+        with _STATE_LOCK:
+            if all(item is not process for item in _TRACKED_PROCESSES):
+                _TRACKED_PROCESSES.append(process)
 
 
 def _boot_ticks() -> int | None:
@@ -706,20 +735,24 @@ def _adopted_worker_pids(
         if pid in protected or pid == int(process.pid) or pid in _INITIAL_CHILDREN:
             continue
         belongs = False
-        # 一度見た子孫は、付け替え後も同じ Worker として扱う。
-        if pid in seen and _same_start_values(starts.get(pid), _posix_starttime(pid)):
+        start = _posix_starttime(pid)
+        # 一度見た子孫は、新しい Worker へ譲った推定分を除き同じ Worker とする。
+        if (
+            pid in seen
+            and _same_start_values(starts.get(pid), start)
+            and not _is_ceded(process, pid, start)
+        ):
             belongs = True
         # 同じグループ / セッション、または cgroup なら Worker 由来。
         elif pid in same_group or pid in cgroup_pids:
             belongs = True
-        else:
-            start = _posix_starttime(pid)
-            # 木が生きていた期間に生まれた付け替え孤児を拾う。
-            if (
-                _born_while_worker_alive(process, start)
-                and not _owned_by_other_worker(process, pid)
-            ):
-                belongs = True
+        # 木が生きていた期間に生まれた付け替え孤児を拾う。
+        elif (
+            _born_while_worker_alive(process, start)
+            and not _owned_by_other_worker(process, pid)
+            and not _ceded_to_newer_worker(process, start)
+        ):
+            belongs = True
         if not belongs:
             continue
         if include_dead or _pid_alive(pid):
@@ -745,17 +778,89 @@ def _born_while_worker_alive(process: subprocess.Popen[str], start: str | None) 
 
 
 def _owned_by_other_worker(process: subprocess.Popen[str], pid: int) -> bool:
-    """別 Worker が既に記録している PID かを返す。"""
+    """未停止の別 Worker が、直接の子孫として持つ PID かを返す。"""
     with _STATE_LOCK:
         tracked = list(_TRACKED_PROCESSES)
     for other in tracked:
         if other is process:
             continue
+        # 停止確認済み Worker の記録は古いので根拠にしない。
+        if getattr(other, "_mf_closed_tick", None) is not None:
+            continue
         if pid == int(other.pid):
             return True
+        # 時刻だけの推定は除外の根拠にしない（横取りで停止誤申告になる）。
+        if pid in (getattr(other, "_mf_heuristic_pids", set()) or set()):
+            continue
         if pid in (getattr(other, "_mf_seen_pids", set()) or set()):
-            return True
+            # 開始時刻が変わった PID は別人として扱う。
+            if _same_start(other, pid):
+                return True
     return False
+
+
+def _attach_order(process: subprocess.Popen[str]) -> tuple[int, int]:
+    """起動の新しさを (開始時刻, 連番) で返す。"""
+    try:
+        start = int(getattr(process, "_mf_attach_start", "0") or "0")
+    except ValueError:
+        start = 0
+    return start, int(getattr(process, "_mf_attach_seq", 0) or 0)
+
+
+def _ceded_to_newer_worker(
+    process: subprocess.Popen[str],
+    start: str | None,
+) -> bool:
+    """停止確認済みなら、出生前に起動した新しい Worker へ孤児を譲る。"""
+    # 未停止の Worker は譲らず、両方が未停止扱いになる安全側に倒す。
+    if getattr(process, "_mf_closed_tick", None) is None:
+        return False
+    order = _attach_order(process)
+    with _STATE_LOCK:
+        tracked = list(_TRACKED_PROCESSES)
+    # より新しく起動し、出生時点で生きていた Worker があれば譲る。
+    return any(
+        other is not process
+        and _attach_order(other) > order
+        and _born_while_worker_alive(other, start)
+        for other in tracked
+    )
+
+
+def _is_ceded(
+    process: subprocess.Popen[str],
+    pid: int,
+    start: str | None,
+) -> bool:
+    """推定で記録した PID を、新しい Worker へ譲ったかを返す。"""
+    # 直接確認した子孫は譲らない。
+    if pid not in (getattr(process, "_mf_heuristic_pids", set()) or set()):
+        return False
+    return _ceded_to_newer_worker(process, start)
+
+
+def _prune_tracked_processes() -> None:
+    """回収済みで停止確認も済んだ古い追跡記録を捨てる。"""
+    with _STATE_LOCK:
+        finished = [
+            process
+            for process in _TRACKED_PROCESSES
+            if process.returncode is not None
+            # Windows は停止時刻を記録しないので、回収済みだけで判断する。
+            and (
+                os.name == "nt"
+                or getattr(process, "_mf_closed_tick", None) is not None
+            )
+        ]
+        # 直近の記録は、孤児を譲る相手として残す。
+        stale = {id(process) for process in finished[:-_CLOSED_HISTORY]}
+        if stale:
+            _TRACKED_PROCESSES[:] = [
+                process
+                for process in _TRACKED_PROCESSES
+                if id(process) not in stale
+            ]
 
 
 def _same_start(process: subprocess.Popen[str], pid: int) -> bool:
@@ -949,6 +1054,9 @@ def _alive_remembered_pids(process: subprocess.Popen[str]) -> list[int]:
         recorded = starts.get(int(pid))
         # 開始時刻が変わった PID は、記録した本人ではない。
         if recorded and current_start and recorded != current_start:
+            continue
+        # 推定分のうち新しい Worker へ譲ったものは数えない。
+        if os.name != "nt" and _is_ceded(process, int(pid), current_start):
             continue
         if _pid_alive(int(pid)):
             alive.append(int(pid))
