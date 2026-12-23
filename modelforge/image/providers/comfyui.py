@@ -186,6 +186,10 @@ class ComfyUIImageProvider(ImageGenerationProvider):
         return workflow
 
     async def generate(self, request: dict[str, Any]) -> dict[str, Any]:
+        job_id = str(request.get("job_id") or "")
+        # キャンセル済みなら /prompt を送らない。
+        if job_id and job_id in self._cancelled:
+            raise ProviderError("ComfyUI の生成はキャンセルされました。")
         workflow = self.build_workflow(request)
         client_id = uuid4().hex
         submitted = await asyncio.to_thread(
@@ -194,10 +198,15 @@ class ComfyUIImageProvider(ImageGenerationProvider):
             "/prompt",
             json={"prompt": workflow, "client_id": client_id},
         )
+        # /prompt が通った時点で、ComfyUI 側がモデルを載せたとみなす。
+        self._was_loaded = True
         prompt_id = submitted.get("prompt_id")
         if not prompt_id:
             raise ProviderError("ComfyUI が prompt_id を返しませんでした。")
         job_id = str(request.get("job_id") or prompt_id)
+        # POST 中にキャンセルされた場合も、以降の待機へ進まない。
+        if job_id in self._cancelled:
+            raise ProviderError("ComfyUI の生成はキャンセルされました。")
         # キャンセル API が見つけられるよう、待ち始める前に記録する。
         self._jobs[job_id] = {
             "job_id": job_id,
@@ -254,8 +263,6 @@ class ComfyUIImageProvider(ImageGenerationProvider):
         """ComfyUI は次の Workflow 実行時にモデルを再ロードする。"""
         # 接続できるだけ確認し、実ロードは generate に任せる。
         status = await self.get_status()
-        if status.get("available"):
-            self._was_loaded = True
         return {
             "provider_id": self.provider_id,
             "loaded": bool(status.get("available")),
@@ -264,6 +271,16 @@ class ComfyUIImageProvider(ImageGenerationProvider):
 
     async def unload_model(self) -> dict[str, Any]:
         """ComfyUI のロード済みモデルを VRAM から外す。"""
+        # 一度も載せていなければ、VRAM 減少確認の対象にしない。
+        if not self._was_loaded:
+            return {
+                "provider_id": self.provider_id,
+                "loaded": False,
+                "ejected": True,
+                "not_loaded": True,
+                "unload_kind": "not_loaded",
+                "detail": "ComfyUI は未ロードのため常駐なしとして扱います。",
+            }
         status = await self.get_status()
         # 未接続かつ未ロードなら、常駐モデルは無い。
         if not status.get("available"):
@@ -272,6 +289,8 @@ class ComfyUIImageProvider(ImageGenerationProvider):
                     "provider_id": self.provider_id,
                     "loaded": False,
                     "ejected": True,
+                    "not_loaded": True,
+                    "unload_kind": "not_loaded",
                     "detail": "ComfyUI は未接続のため常駐なしとして扱います。",
                 }
             return {

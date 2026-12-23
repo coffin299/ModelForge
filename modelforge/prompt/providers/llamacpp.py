@@ -85,6 +85,16 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
         """llama.cpp 側へ unload を依頼する。ユーザーのサーバプロセスは止めない。"""
         # まずローカルのロード状態を落とす。
         self.loaded = False
+        # 一度も載せていなければ、VRAM 減少確認の対象にしない。
+        if not getattr(self, "_was_loaded", False):
+            return {
+                "provider_id": self.provider_id,
+                "loaded": False,
+                "ejected": True,
+                "not_loaded": True,
+                "unload_kind": "not_loaded",
+                "detail": "llama.cpp は未ロードのため常駐なしとして扱います。",
+            }
         warnings: list[str] = []
         # サーバが落ちているなら、こちらが保持している VRAM は無い。
         try:
@@ -104,6 +114,8 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
                     "provider_id": self.provider_id,
                     "loaded": False,
                     "ejected": True,
+                    "not_loaded": True,
+                    "unload_kind": "not_loaded",
                     "detail": "llama.cpp は未ロードのため常駐なしとして扱います。",
                 }
             return {
@@ -138,6 +150,8 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
                 )
                 # 成功応答なら VRAM 解放を依頼できたとみなす。
                 if response.status_code < 400:
+                    # 解放依頼が通ったので、次回は未ロードとして扱う。
+                    self._was_loaded = False
                     return {
                         "provider_id": self.provider_id,
                         "loaded": False,

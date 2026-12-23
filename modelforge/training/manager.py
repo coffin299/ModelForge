@@ -15,9 +15,9 @@ from modelforge.errors import TrainingError
 from modelforge.gpu.manager import GpuResourceManager
 from modelforge.lora.service import LoraService
 from modelforge.procutil import (
-    drain_process,
-    kill_process_tree,
+    attach_process_group,
     process_group_kwargs,
+    request_cancel,
     wait_process,
 )
 
@@ -173,10 +173,9 @@ class TrainingManager:
         self.get(job_id)
         self._cancel_flags[job_id] = True
         process = self._process
-        # 実行中の外部学習は子プロセスごと止める。
+        # 実行中の外部学習は子プロセスごと止める。drain は待機側に任せる。
         if process is not None and self._active_job_id == job_id:
-            kill_process_tree(process)
-            drain_process(process)
+            request_cancel(process)
         self.db.execute(
             """
             UPDATE lora_training_jobs
@@ -225,6 +224,8 @@ class TrainingManager:
             text=True,
             **process_group_kwargs(),
         )
+        # 親死亡後も子を止められるよう、起動直後にグループ ID を残す。
+        attach_process_group(process)
         self._process = process
         try:
             stdout, stderr = wait_process(

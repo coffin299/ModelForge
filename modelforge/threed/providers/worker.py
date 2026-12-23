@@ -10,9 +10,11 @@ from typing import Any
 
 from modelforge.errors import ProviderError
 from modelforge.procutil import (
+    attach_process_group,
     drain_process,
     kill_process_tree,
     process_group_kwargs,
+    request_cancel,
     wait_process,
 )
 
@@ -72,11 +74,14 @@ def run_worker_job(
         env=env,
         **process_group_kwargs(),
     )
+    # 親死亡後も子を止められるよう、起動直後にグループ ID を残す。
+    attach_process_group(process)
     _ACTIVE_WORKERS[job_id] = process
     try:
         stdout, stderr = wait_process(
             process,
             timeout_seconds,
+            cancelled=lambda: bool(getattr(process, "_mf_cancelled", False)),
             stdin_text=None if payload is None else json.dumps(payload),
         )
     except TimeoutError as exc:
@@ -96,10 +101,8 @@ def cancel_worker(job_id: str) -> bool:
     process = _ACTIVE_WORKERS.get(job_id)
     if process is None:
         return False
-    # 子がパイプを握ったままだと communicate が返らない。
-    kill_process_tree(process)
-    drain_process(process)
-    return True
+    # 待機側と communicate が衝突しないよう、停止依頼だけ行う。
+    return request_cancel(process)
 
 
 def require_worker_python(env_name: str, label: str) -> str:

@@ -46,7 +46,7 @@ Checkpoint / VAE / LLM はファイルパスで指定し、選択内容を保存
 | 実画像生成 | ユーザー所有の Forge、ComfyUI、または Diffusers Worker |
 | 実プロンプト強化 | llama.cpp 互換サーバとユーザー指定の GGUF |
 
-低 VRAM 時は `eject_after_use` により、LLM → 画像 → 3D を同時常駐させません。Eject に失敗した場合は次のモデルを載せず、停止します。  
+低 VRAM 時は `eject_after_use` により、LLM → 画像 → 3D を同時常駐させません。Eject に失敗した場合は次のモデルを載せず、停止します。サーバ未起動などでモデルが載っていない場合は停止しません。  
 未確認の CPU / RAM / 実モデル要件は断定しません。
 
 ## セットアップ
@@ -107,7 +107,7 @@ py -3.11 -m modelforge info hunyuan3d-2mv
 | 生成画像 | `./generated` |
 | キャラクター | `./data/characters` |
 
-保存先は `configs/default.yaml` と環境変数で変更できます。選択中のモデルパスは `runtime/ui_prefs.json` に保存します。
+保存先は `configs/default.yaml` と環境変数で変更できます。選択中のモデルパスは `runtime/ui_prefs.json` に保存します。削除済みの保存パスは空へ戻し、保存失敗は UI に理由を出します。
 
 ## ドキュメント
 

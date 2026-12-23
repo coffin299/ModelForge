@@ -8,12 +8,14 @@ from typing import Any
 
 from modelforge.config import AppConfig
 from modelforge.errors import StorageError
-from modelforge.storage import MODEL_SUFFIXES, resolve_user_path
+from modelforge.storage import resolve_user_path
 
 # 画像モデルとして受け付ける拡張子。GGUF は LLM 側で扱う。
 IMAGE_MODEL_SUFFIXES = {".safetensors", ".ckpt", ".pt", ".pth", ".bin"}
 # LLM として受け付ける拡張子。
 LLM_MODEL_SUFFIXES = {".gguf"}
+# 保存するパス・名前の上限。極端に長い値は拒否する。
+MAX_PREF_LENGTH = 512
 
 
 def prefs_path(config: AppConfig) -> Path:
@@ -35,10 +37,28 @@ def load_ui_prefs(config: AppConfig) -> dict[str, str]:
         return empty
     if not isinstance(data, dict):
         return empty
-    return {
+    loaded = {
         "checkpoint_path": str(data.get("checkpoint_path") or ""),
         "vae_path": str(data.get("vae_path") or ""),
         "llm_model_path": str(data.get("llm_model_path") or ""),
+    }
+    # 削除済みの保存値は空へ落とし、後続の部分更新を止めない。
+    return {
+        "checkpoint_path": _drop_missing_saved_path(
+            loaded["checkpoint_path"],
+            config,
+            IMAGE_MODEL_SUFFIXES,
+        ),
+        "vae_path": _drop_missing_saved_path(
+            loaded["vae_path"],
+            config,
+            IMAGE_MODEL_SUFFIXES,
+        ),
+        "llm_model_path": _drop_missing_saved_path(
+            loaded["llm_model_path"],
+            config,
+            LLM_MODEL_SUFFIXES,
+        ),
     }
 
 
@@ -46,18 +66,24 @@ def save_ui_prefs(config: AppConfig, payload: dict[str, Any]) -> dict[str, str]:
     """選択中モデルパスを保存する。空文字は未選択。"""
     current = load_ui_prefs(config)
     cleaned = {
-        "checkpoint_path": _clean_saved_path(
-            payload.get("checkpoint_path", current["checkpoint_path"]),
+        "checkpoint_path": _value_for_save(
+            payload,
+            "checkpoint_path",
+            current["checkpoint_path"],
             config,
             IMAGE_MODEL_SUFFIXES,
         ),
-        "vae_path": _clean_saved_path(
-            payload.get("vae_path", current["vae_path"]),
+        "vae_path": _value_for_save(
+            payload,
+            "vae_path",
+            current["vae_path"],
             config,
             IMAGE_MODEL_SUFFIXES,
         ),
-        "llm_model_path": _clean_saved_path(
-            payload.get("llm_model_path", current["llm_model_path"]),
+        "llm_model_path": _value_for_save(
+            payload,
+            "llm_model_path",
+            current["llm_model_path"],
             config,
             LLM_MODEL_SUFFIXES,
         ),
@@ -111,15 +137,55 @@ def provider_model_name(value: str | None, provider_id: str) -> str | None:
     return text
 
 
-def _clean_saved_path(value: Any, config: AppConfig, suffixes: set[str]) -> str:
-    """保存前に空文字か実在パスへ揃える。"""
+def _value_for_save(
+    payload: dict[str, Any],
+    key: str,
+    current: str,
+    config: AppConfig,
+    suffixes: set[str],
+) -> str:
+    """指定された項目だけ再検証し、未指定は既存値を残す。"""
+    # 未指定項目は、陳腐化していても再検証しない。
+    if key not in payload:
+        return current
+    return _clean_saved_path(payload.get(key), config, suffixes)
+
+
+def _drop_missing_saved_path(
+    value: str,
+    config: AppConfig,
+    suffixes: set[str],
+) -> str:
+    """保存済みパスが消えていれば空へ落とす。"""
     text = str(value or "").strip()
     if not text:
         return ""
+    # 名前指定はファイル実在を要求しない。
+    if not looks_like_filesystem_path(text):
+        return text
+    try:
+        return str(resolve_model_file(text, config, suffixes))
+    except StorageError:
+        # 削除済みモデルで生成や部分更新を止めない。
+        return ""
+
+
+def _clean_saved_path(value: Any, config: AppConfig, suffixes: set[str]) -> str:
+    """保存前に空文字か実在パス、または検証済みの名前へ揃える。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    # 長すぎる指定は保存しない。
+    if len(text) > MAX_PREF_LENGTH:
+        raise StorageError(f"モデル指定が長すぎます: {MAX_PREF_LENGTH} 文字までです。")
     # パス指定は実在と拡張子を確認してから残す。
     if looks_like_filesystem_path(text):
         return str(resolve_model_file(text, config, suffixes))
-    # 名前だけの指定は従来互換として残す。
-    if Path(text).suffix.lower() in MODEL_SUFFIXES:
-        return text
+    suffix = Path(text).suffix.lower()
+    # LLM の名前指定は .gguf だけ残す。
+    if suffixes == LLM_MODEL_SUFFIXES and suffix not in LLM_MODEL_SUFFIXES:
+        raise StorageError("LLM モデル名は .gguf で終わる必要があります。")
+    # 画像の名前指定は対応拡張子だけ残す。
+    if suffixes == IMAGE_MODEL_SUFFIXES and suffix and suffix not in IMAGE_MODEL_SUFFIXES:
+        raise StorageError(f"未対応のモデル拡張子です: {suffix}")
     return text

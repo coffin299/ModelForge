@@ -113,6 +113,7 @@
                   <select id="vaeSelect"></select>
                   <input id="vae" placeholder="VAE ファイルのパス">
                 </label>
+                <p class="muted" id="prefsStatus"></p>
                 <label class="field">解像度
                   <select id="resolution">
                     <option value="512x512">512 × 512</option>
@@ -273,7 +274,7 @@
         <section class="page" id="page-blender">
           <div class="card stack">
             <h3>Blender連携</h3>
-            <p class="muted">Blender は外部プロセスとして使います。自動インストールはしません。</p>
+            <p class="muted">Blender は外部プロセスとして使います。自動インストールはしません。Blender が無い環境では .blend の再取り込みと Export 検証を常時拒否します。</p>
             <pre id="blenderStatus" class="log"></pre>
             <label class="field">実行ファイル <input id="blenderPath" placeholder="Blender のパス"></label>
             <button class="ghost" id="saveBlenderPath">Blenderパスを保存</button>

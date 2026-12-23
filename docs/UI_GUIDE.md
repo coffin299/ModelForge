@@ -33,7 +33,7 @@ This guide describes each ModelForge UI item in Japanese and English.
 | GPU状態を更新 | GPU 状態を再取得します。 | Reloads GPU status. |
 | モデルを VRAM から外す | LLM、画像、3D のモデルを外します。外部プロセスは止めません。 | Unloads LLM, image, and 3D models. External processes are not stopped. |
 | 使用後にモデルを外す | 各処理のあとで eject し、次のモデルを載せます。 | Ejects the model after each step so the next model can load. |
-| Eject 失敗 | 次のモデルは載せず、手動で外すまで停止します。 | Stops loading the next model until a manual eject succeeds. |
+| Eject 失敗 | 次のモデルは載せず、手動で外すまで停止します。未起動でモデルが載っていない場合は停止しません。 | Stops loading the next model until a manual eject succeeds. A never-loaded provider does not halt the scheduler. |
 
 ## Image Generation / 画像生成
 
@@ -47,9 +47,9 @@ This guide describes each ModelForge UI item in Japanese and English.
 | 参照画像（6方向） | 正面、斜め、左右、背面、顔の参照を表示します。 | Shows front, three-quarter, side, back, and face references. |
 | 全て確認 | 参照画像を再読み込みします。 | Reloads reference images. |
 | 生成モデル | 画像生成 Provider です。Forge などは起動済み URL に接続します。 | Image provider. Forge and similar tools connect to a URL you start. |
-| Checkpoint | 画像生成モデルのファイルパスです。一覧から選ぶか直接入力し、選択内容を保存します。 | Image checkpoint file path. Pick from the list or type a path. The selection is saved. |
-| VAE | VAE のファイルパスです。未指定でも構いません。 | Optional VAE file path. |
-| LLMモデル | GGUF のファイルパスです。選択内容を保存します。実ロードは起動済み llama.cpp が行います。 | GGUF file path. The selection is saved. The running llama.cpp server loads the model. |
+| Checkpoint | 画像生成モデルのファイルパスです。一覧から選ぶか直接入力し、選択内容を保存します。削除済みパスは空に戻します。 | Image checkpoint file path. Pick from the list or type a path. The selection is saved. Missing saved paths are cleared. |
+| VAE | VAE のファイルパスです。未指定でも構いません。保存失敗時は理由を表示します。 | Optional VAE file path. Save failures show the reason. |
+| LLMモデル | GGUF のファイルパスです。名前指定は `.gguf` 必須です。選択内容を保存します。実ロードは起動済み llama.cpp が行います。 | GGUF file path. Name-only values must end with `.gguf`. The selection is saved. The running llama.cpp server loads the model. |
 | 解像度 | 生成画像の幅と高さです。 | Generated image width and height. |
 | サンプラー | 画像生成のサンプラーです。 | Image sampler. |
 | ステップ数 | 推論ステップ数です。 | Number of inference steps. |
@@ -100,7 +100,7 @@ This guide describes each ModelForge UI item in Japanese and English.
 | 3Dを生成 | ジョブを開始し、完了まで待ちます。完成扱いは承認後です。 | Starts a 3D job and waits until it finishes. Review is still required. |
 | キャンセル | 実行中の 3D ジョブを止めます。 | Cancels the running 3D job. |
 | Blender 実行ファイル | 自動検出できない場合の手動指定です。 | Manual Blender path if auto-detection fails. |
-| 編集モデルを再取り込み | 編集結果を版専用ディレクトリへ複製して登録します。原本は残します。 | Copies the edit into a versioned folder and keeps the original. |
+| 編集モデルを再取り込み | 編集結果を版専用ディレクトリへ複製して登録します。原本は残します。Blender が無い環境では `.blend` を常時拒否します。 | Copies the edit into a versioned folder and keeps the original. Without Blender, `.blend` reimport is always rejected. |
 
 ## LoRA / 学習
 

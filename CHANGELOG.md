@@ -48,6 +48,10 @@
 - `finish` の所有者確認と空き VRAM 下限を追加する
 - 複数視点 UI から承認後に同じセッションの次方向を生成できるようにする
 - 承認済み Reference の空パスを渡さず、CRC 正常でも壊れた IDAT の PNG を拒否する
+- 未ロード Provider の finish で Scheduler が止まらないようにする
+- settle 再検証で遅延した VRAM 解放を誤 halt しないようにする
+- 親死亡後も Worker の子プロセスグループを止め、キャンセル後に GPU ロックを返す
+- 陳腐化した ui_prefs で VAE 更新と checkpoint 未指定生成が止まらないようにする
 
 ### Changed
 

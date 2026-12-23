@@ -98,7 +98,7 @@ Stable Fast 3D:
 2. 入力処理、Hunyuan3D / SF3D Adapter、独立 Worker
 3. GLB / FBX Export とテクスチャ同梱。`has_mesh` と頂点数、glTF 外部参照を検査する
 4. Blender 検出、起動、Blend 管理
-5. 再取り込みと Version 比較。編集結果は `reimport/{format}/vNNN` へ複製し、原本は上書きしない。メッシュを確認できないファイルは登録しない
+5. 再取り込みと Version 比較。編集結果は `reimport/{format}/vNNN` へ複製し、原本は上書きしない。メッシュを確認できないファイルは登録しない。Blender が無い環境では `.blend` を常時拒否する
 6. UI、プレビュー、Docs、Mock テスト
 
 実 Hunyuan3D / SF3D 推論は、ユーザーが独立環境とモデルを用意した場合だけ実行する。未導入なら成功したように見せない。

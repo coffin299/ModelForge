@@ -656,7 +656,8 @@ def create_app() -> FastAPI:
 
     @app.post("/api/loras/training/{job_id}/cancel")
     async def cancel_training(job_id: str):
-        return training.cancel(job_id)
+        # プロセス停止待ちでイベントループを塞がない。
+        return await asyncio.to_thread(training.cancel, job_id)
 
     @app.post("/api/datasets")
     async def create_dataset(body: DatasetRequest):

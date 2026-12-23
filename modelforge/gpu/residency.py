@@ -50,6 +50,9 @@ class ModelResidencyController:
         self._ejected_roles: set[str] = set()
         # prepare 成功後、対応する finish が来るまで True。
         self._finish_pending = False
+        # 直前に finish した役割と Provider。二重 finish を冪等にする。
+        self._last_finish_key: tuple[str, int | None] | None = None
+        self._last_finish_result: dict[str, Any] | None = None
 
     def register_backend(self, role: str, factory: Any) -> None:
         """記録が無い場合でも eject できるバックエンドを登録する。"""
@@ -190,6 +193,14 @@ class ModelResidencyController:
         # 所有者がいる場合、非所有者の finish は拒否する。
         if self._owner_token is not None and owner_token != self._owner_token:
             raise GpuError("GPU 所有者トークンが一致しません。")
+        finish_key = (role, None if provider is None else id(provider))
+        # 同じ Provider への直後の二重 finish は再 unload しない。
+        if (
+            not self._finish_pending
+            and self._last_finish_key == finish_key
+            and self._last_finish_result is not None
+        ):
+            return dict(self._last_finish_result)
         # 対応する prepare が無い finish は unload だけ行い、ロックは触らない。
         pending = self._finish_pending
         # この finish がロックを返してよいかを先に決める。
@@ -215,6 +226,9 @@ class ModelResidencyController:
             elif target is not None:
                 # eject しない場合は次工程まで常駐として残す。
                 self.remember(role, target)
+            # 直後の二重 finish が同じ結果を返せるよう残す。
+            self._last_finish_key = finish_key
+            self._last_finish_result = None if result is None else dict(result)
             return result
         finally:
             # このジョブの所有者だけが方針とロックを戻す。
@@ -260,7 +274,8 @@ class ModelResidencyController:
         if self.gpu.active_role and not self.gpu.is_owner(owner_token):
             raise GpuError("実行中ジョブのモデルは手動 eject できません。")
         acquired_here = False
-        if not keep_lock and not self._lock.locked():
+        # prepare 中の隙間でも並行 unload しないよう、ロックが空くまで待つ。
+        if not keep_lock:
             await self._lock.acquire()
             acquired_here = True
         try:
@@ -327,14 +342,24 @@ class ModelResidencyController:
         # 履歴は直近だけ残す。
         self.last_events = self.last_events[-20:]
         if not result.get("ejected"):
-            # 失敗時は常駐記録を残し、Scheduler を止める。
-            self.remember(role, provider)
+            # 失敗時は先に止め、常駐記録の更新失敗で halt を落とさない。
             self._halt(
                 result.get("warning")
                 or result.get("detail")
                 or f"{role} の Eject に失敗しました。"
             )
+            self._keep_failed_resident(role, provider)
             raise GpuError(self._halt_reason or "Eject に失敗しました。")
+        # 未ロードなら VRAM は元から減らない。Scheduler は止めない。
+        if _was_never_loaded(result):
+            result["ejected"] = True
+            result["vram_verified"] = False
+            result["vram_check"] = "not_loaded"
+            self._residents.pop(role, None)
+            self._loaded_used_mb.pop(role, None)
+            self._ejected_roles.add(role)
+            return result
+        claimed_ejected = bool(result.get("ejected"))
         # settle 前の実測は遅れで誤判定しやすいので、先に待つ。
         await self._settle()
         # 成功申告のあと、GPU 実測で解放を確認する。
@@ -342,14 +367,19 @@ class ModelResidencyController:
         if not result.get("ejected"):
             # 反映が遅れた場合だけ、もう一度待って再確認する。
             await self._settle()
+            # 1 回目で落とした成功申告を戻し、減少確認で復元できるようにする。
+            if claimed_ejected:
+                result["ejected"] = True
+                result.pop("warning", None)
             result = self._verify_vram(result)
         if not result.get("ejected"):
-            self.remember(role, provider)
+            # 解放未確認でも halt を先に立てる。
             self._halt(
                 result.get("warning")
                 or result.get("detail")
                 or f"{role} の VRAM 解放を確認できませんでした。"
             )
+            self._keep_failed_resident(role, provider)
             raise GpuError(self._halt_reason or "Eject に失敗しました。")
         # 成功した役割だけ記録から外す。
         self._residents.pop(role, None)
@@ -402,6 +432,17 @@ class ModelResidencyController:
         result["vram_check"] = "unverified"
         return result
 
+    def _keep_failed_resident(self, role: str, provider: Any) -> None:
+        """Eject 失敗時の常駐記録を残す。別インスタンスでも halt は維持する。"""
+        existing = self._residents.get(role)
+        # 記録が無い、または同じ Provider なら通常どおり残す。
+        if existing is None or existing is provider:
+            self.remember(role, provider)
+            return
+        # 別インスタンスが既に記録されていても、失敗した側を忘れない。
+        self._residents[role] = provider
+        self._ejected_roles.discard(role)
+
     def _halt(self, reason: str) -> None:
         """Eject 失敗後の新規ロードを止める。"""
         self._halted = True
@@ -414,3 +455,13 @@ class ModelResidencyController:
             return
         # ミリ秒指定を秒へ直して待つ。
         await asyncio.sleep(self.settle_ms / 1000)
+
+
+def _was_never_loaded(result: dict[str, Any]) -> bool:
+    """unload 結果が未ロードだったかを返す。"""
+    # 明示フラグがあればそれを正とする。
+    if result.get("not_loaded") is True:
+        return True
+    if result.get("unload_kind") == "not_loaded":
+        return True
+    return False

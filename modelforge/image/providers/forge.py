@@ -107,6 +107,8 @@ class ForgeImageProvider(ImageGenerationProvider):
     async def generate(self, request: dict[str, Any]) -> dict[str, Any]:
         if request.get("reference_images"):
             raise ProviderError("Forge は参照画像入力に対応していません。")
+        # txt2img は Checkpoint を載せるので、以降の unload は実解放を確認する。
+        self._was_loaded = True
         prompt = str(request.get("positive_prompt", ""))
         # Forge はプロンプト内の <lora:name:weight> で LoRA を適用する。
         for item in request.get("lora_stack") or []:
@@ -168,22 +170,35 @@ class ForgeImageProvider(ImageGenerationProvider):
 
     async def load_model(self, config: dict[str, Any] | None = None) -> dict[str, Any]:
         """前回 eject した Checkpoint を Forge 側へ戻す。"""
+        status = await self.get_status()
+        # 未接続なら載せていない。finish で halt しない。
+        if not status.get("available"):
+            raise ProviderError(status.get("detail") or "Forge に接続できません。")
         try:
             # A1111 / Forge 互換の再ロード API を呼ぶ。
             await asyncio.to_thread(self._post, "/sdapi/v1/reload-checkpoint")
             self._was_loaded = True
             return {"provider_id": self.provider_id, "loaded": True, "ejected": False}
         except ProviderError as exc:
-            # 再ロード API が無い環境でも、次の生成で Forge が再読込できる場合がある。
-            self._was_loaded = True
+            # 再ロード API が無い環境でも、実ロードは generate に任せる。
             return {
                 "provider_id": self.provider_id,
-                "loaded": True,
+                "loaded": False,
                 "warning": str(exc),
             }
 
     async def unload_model(self) -> dict[str, Any]:
         """Forge の Checkpoint を VRAM から外す。"""
+        # 一度も載せていなければ、VRAM 減少確認の対象にしない。
+        if not self._was_loaded:
+            return {
+                "provider_id": self.provider_id,
+                "loaded": False,
+                "ejected": True,
+                "not_loaded": True,
+                "unload_kind": "not_loaded",
+                "detail": "Forge は未ロードのため常駐なしとして扱います。",
+            }
         status = await self.get_status()
         # 未接続かつ未ロードなら、常駐モデルは無い。
         if not status.get("available"):
@@ -192,6 +207,8 @@ class ForgeImageProvider(ImageGenerationProvider):
                     "provider_id": self.provider_id,
                     "loaded": False,
                     "ejected": True,
+                    "not_loaded": True,
+                    "unload_kind": "not_loaded",
                     "detail": "Forge は未接続のため常駐なしとして扱います。",
                 }
             return {

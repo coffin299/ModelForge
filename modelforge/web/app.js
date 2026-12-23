@@ -225,14 +225,26 @@ function applySavedModel(selectId, inputId, value) {
 }
 
 async function saveModelPrefs() {
-  await api("/api/ui/prefs", {
-    method: "PUT",
-    body: JSON.stringify({
-      checkpoint_path: document.getElementById("checkpoint").value,
-      vae_path: document.getElementById("vae").value,
-      llm_model_path: document.getElementById("llmModelPath").value,
-    }),
-  });
+  const status = document.getElementById("prefsStatus");
+  try {
+    await api("/api/ui/prefs", {
+      method: "PUT",
+      body: JSON.stringify({
+        checkpoint_path: document.getElementById("checkpoint").value,
+        vae_path: document.getElementById("vae").value,
+        llm_model_path: document.getElementById("llmModelPath").value,
+      }),
+    });
+    if (status) {
+      status.textContent = "";
+    }
+  } catch (error) {
+    // 保存失敗を握り潰さず、理由を画面へ出す。
+    if (status) {
+      status.textContent = `モデルパスを保存できません: ${error.message || error}`;
+    }
+    throw error;
+  }
 }
 
 function fillSelect(id, values, emptyLabel) {
@@ -517,7 +529,7 @@ document.getElementById("enhanceBtn").onclick = async () => {
     document.getElementById("enhanceMode").value = selectedRadio("enhanceMode", "balanced");
     document.getElementById("promptFormat").value = selectedRadio("promptFormat", "danbooru");
     syncSelectValue("llmSelect", "llmModelPath");
-    await saveModelPrefs().catch(() => {});
+    await saveModelPrefs();
     const data = await api("/api/prompt/enhance", {
       method: "POST",
       body: JSON.stringify({
@@ -595,8 +607,8 @@ document.getElementById("generateBtn").onclick = async () => {
   applyResolution();
   syncSelectValue("checkpointSelect", "checkpoint");
   syncSelectValue("vaeSelect", "vae");
-  await saveModelPrefs().catch(() => {});
   try {
+    await saveModelPrefs();
     const job = await api("/api/image/jobs", {
       method: "POST",
       body: JSON.stringify({

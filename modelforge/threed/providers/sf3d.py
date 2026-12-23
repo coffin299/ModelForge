@@ -127,5 +127,6 @@ class StableFast3DProvider(ThreeDGenerationProvider):
         return self._jobs.get(job_id) or {"job_id": job_id, "status": "unknown"}
 
     async def cancel(self, job_id: str) -> dict[str, Any]:
-        stopped = cancel_worker(job_id)
+        # プロセス停止待ちでイベントループを塞がない。
+        stopped = await asyncio.to_thread(cancel_worker, job_id)
         return {"job_id": job_id, "status": "cancelled", "stopped": stopped}
