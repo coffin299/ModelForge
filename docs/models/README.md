@@ -47,6 +47,7 @@ py -3.11 -m modelforge download hunyuan3d-2mv --accept-license --allow-disabled
 - 取得するものは版と SHA-256 を固定しています（`modelforge/engines/hunyuan-source.txt`、`hunyuan-lock.txt`、`torch-lock.txt`、`torchvision-lock.txt`）
 - 約 2.7GB を取得し、展開後は約 6GB です（概算）
 - テクスチャ生成とデモ用の依存は入れません。出力は形状のみです
+- Windows では `pymeshlab` が必要とする Microsoft Visual C++ ランタイム（`msvc-runtime`、PyPI のライセンス表記は Proprietary）も専用環境に入ります
 - 背景は除去しません。参照画像は白か無地の背景にします
 - 自分で用意した環境を使う場合は、設定画面の Hunyuan3D Python と Hunyuan3D Root を指定します。その環境は変更しません
 - Windows / Linux の実機での導入と生成は未確認です

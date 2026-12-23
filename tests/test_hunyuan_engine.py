@@ -36,6 +36,11 @@ class PinnedFileTests(unittest.TestCase):
             for line in lines:
                 self.assertRegex(line, r"==\S+.* --hash=sha256:[0-9a-f]{64}")
 
+    def test_windows_runtime_needed_by_pymeshlab_is_locked(self) -> None:
+        # pymeshlab は Windows 版の依存情報にだけ msvc-runtime を持つ。
+        text = (_ENGINES / "hunyuan-lock.txt").read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^msvc-runtime==\S+ ; sys_platform == 'win32' ")
+
     def test_source_manifest_lists_the_pipeline(self) -> None:
         entries = setup._hunyuan_manifest()
         paths = {path for _digest, _size, path in entries}
