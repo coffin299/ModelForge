@@ -24,6 +24,7 @@
 - README の構成と起動手順の整理
 - ダウンロード、生成、学習の GUI プログレスバー
 - 初回起動と設定画面からの環境変数 GUI 保存
+- ローカル llama-server と Diffusers Worker による単体の LLM 推論と画像生成
 
 ### Fixed
 
@@ -31,6 +32,10 @@
 - Hugging Face の gated 取得失敗時に利用条件同意と HF_TOKEN を案内する
 - HF_TOKEN 設定済みでも gated アクセス権が無い場合は、トークン再設定ではなくモデルページでの同意を案内する
 - 画面右上の admin 表示を外す
+- 引き取った孤児を waitpid し、ゾンビを生存とみなさず、二重 fork 孫の残存を stopped と誤申告しない
+- 外部 bind 時の LAN Host を許可し、マスク済み URL の再保存で資格情報を残し、不正ポート URL を保存前に拒否する
+- Identity Lock の衣装トークン重なり、アクセサリ句、negative 矛盾、リスト外色語を落とす
+- data URI 実長、bufferView 無し accessor、index 値、FBX 第2 Geometry を検査し、指数表記 FBX を誤拒否しない
 
 - 起動を Python 3.11 に固定し、3.12 以降へは切り替えない
 - Eject 失敗時に次モデルをロードせず Scheduler を停止する

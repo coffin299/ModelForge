@@ -21,7 +21,8 @@ This guide describes each ModelForge UI item in Japanese and English.
 | Blender編集 / Blender連携 | 外部 Blender で開き、編集結果を再取り込みます。 | Opens external Blender and reimports edits. |
 | 最終出力 | FBX / GLB を出力します。 | Exports FBX or GLB. |
 | LoRA管理 | LoRA の登録、スキャン、Mock 学習の開始とキャンセルを行います。 | Registers and scans LoRA files, and starts or cancels mock training. |
-| 設定 | GPU、eject、環境変数、モデルダウンロードを扱います。 | Manages GPU, eject, environment variables, and model downloads. |
+| 設定 | GPU、eject、ローカル推論エンジン、環境変数、モデルダウンロードを扱います。 | Manages GPU, eject, local inference engines, environment variables, and model downloads. |
+| ローカルエンジンを導入 | 同意後に llama-server と Diffusers 独立環境を `runtime/engines` へ入れます。本体 `.venv` は変えません。導入 API は画面の CSRF か API トークンが必要です。 | After consent, installs llama-server and an isolated Diffusers environment into `runtime/engines`. The main `.venv` is left unchanged. The install API requires the page CSRF value or an API token. |
 | ログ | プロンプトとジョブ履歴を表示します。 | Shows prompt and job history. |
 | ヘルプ | 接続方針と制限を表示します。 | Shows connection rules and limits. |
 
@@ -31,7 +32,7 @@ This guide describes each ModelForge UI item in Japanese and English.
 | --- | --- | --- |
 | GPU状況 / GPU status | 使用率と VRAM 使用量を表示します。 | Shows utilization and VRAM usage. |
 | GPU状態を更新 | GPU 状態を再取得します。 | Reloads GPU status. |
-| モデルを VRAM から外す | LLM、画像、3D のモデルを外します。外部プロセスは止めません。 | Unloads LLM, image, and 3D models. External processes are not stopped. |
+| モデルを VRAM から外す | LLM、画像、3D のモデルを外します。自分で起動した llama-server は止め、先に動いていた外部プロセスは止めません。 | Unloads LLM, image, and 3D models. Stops a llama-server this app started, and leaves an already running external process alone. |
 | 使用後にモデルを外す | 各処理のあとで eject し、次のモデルを載せます。 | Ejects the model after each step so the next model can load. |
 | Eject 失敗 | 次のモデルは載せず、手動で外すまで停止します。未起動でモデルが載っていない場合は停止しません。 | Stops loading the next model until a manual eject succeeds. A never-loaded provider does not halt the scheduler. |
 
@@ -46,10 +47,10 @@ This guide describes each ModelForge UI item in Japanese and English.
 | Blender連携用 | 参照とキャラクター設定の両方を使い、後段の 3D / Blender へつなぎます。 | Uses both references and character settings for later 3D / Blender work. |
 | 参照画像（6方向） | 正面、斜め、左右、背面、顔の参照を表示します。 | Shows front, three-quarter, side, back, and face references. |
 | 全て確認 | 参照画像を再読み込みします。 | Reloads reference images. |
-| 生成モデル | 画像生成 Provider です。Forge などは起動済み URL に接続します。 | Image provider. Forge and similar tools connect to a URL you start. |
+| 生成モデル | 画像生成 Provider です。ローカル Diffusers はこのアプリが Worker を起動します。Forge などは起動済み URL に接続します。 | Image provider. Local Diffusers starts a worker in this app. Forge and similar tools connect to a URL you start. |
 | Checkpoint | 画像生成モデルのファイルパスです。一覧から選ぶか直接入力し、選択内容を保存します。名前指定は対応拡張子が必須です。削除済みパスや不正値は空に戻します。 | Image checkpoint file path. Pick from the list or type a path. Name-only values must use a supported suffix. The selection is saved. Missing or invalid saved paths are cleared. |
 | VAE | VAE のファイルパスです。未指定でも構いません。名前指定は対応拡張子が必須です。保存失敗時は理由を表示します。 | Optional VAE file path. Name-only values must use a supported suffix. Save failures show the reason. |
-| LLMモデル | GGUF のファイルパスです。名前指定は `.gguf` 必須です。選択内容を保存します。実ロードは起動済み llama.cpp が行います。 | GGUF file path. Name-only values must end with `.gguf`. The selection is saved. The running llama.cpp server loads the model. |
+| LLMモデル | GGUF のファイルパスです。名前指定は `.gguf` 必須です。選択内容を保存します。外部サーバが無ければ、このアプリが llama-server を起動します。 | GGUF file path. Name-only values must end with `.gguf`. The selection is saved. If no external server is running, this app starts llama-server. |
 | 解像度 | 生成画像の幅と高さです。 | Generated image width and height. |
 | サンプラー | 画像生成のサンプラーです。 | Image sampler. |
 | ステップ数 | 推論ステップ数です。 | Number of inference steps. |
@@ -87,7 +88,7 @@ This guide describes each ModelForge UI item in Japanese and English.
 | --- | --- | --- |
 | 初回の環境設定 | 初回起動時に `HF_TOKEN` など必要な環境変数を入力します。あとから設定画面でも変更できます。 | On first launch, enter needed environment variables such as `HF_TOKEN`. You can change them later in Settings. |
 | HF_TOKEN | gated モデル取得用です。保存後は設定済みとだけ表示し、値は再表示しません。 | Used for gated model downloads. After saving, the UI only shows that it is set. |
-| 環境変数を保存 | 許可したキーだけを `.env` へ書き、同じプロセスへ反映します。API Token は保存後すぐに認証へ使い、消去には現在のトークンが必要です。 | Writes only allowed keys to `.env` and applies them to the current process. The API token is used immediately after save, and clearing it requires the current token. |
+| 環境変数を保存 | 許可したキーだけを `.env` へ書き、同じプロセスへ反映します。API Token は保存後すぐに認証へ使い、消去には現在のトークンが必要です。伏せた URL を再保存しても資格情報は残し、不正なポートの URL は保存しません。 | Writes only allowed keys to `.env` and applies them to the current process. The API token is used immediately after save, and clearing it requires the current token. Resaving a masked URL keeps the stored credentials, and invalid URL ports are not saved. |
 | モデルダウンロード | 環境設定のあと、または設定画面から開きます。 | Opens after first-launch environment setup, or from Settings. |
 | ライセンス同意 | 確認なしでは取得しません。 | Download does not start without license confirmation. |
 | enabled: false の許可 | 仮登録モデルの取得を許可します。画面のチェックが API へ送られます。 | Allows downloading placeholder registry models. The checkbox is sent to the API. |

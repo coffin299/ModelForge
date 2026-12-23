@@ -1,4 +1,4 @@
-# 画像生成 Provider の接続設定。実サービスはユーザーが起動する。
+# 画像生成 Provider の接続設定。Forge / ComfyUI はユーザーが起動する。Diffusers はこのアプリが Worker を起動する。
 version: 1
 
 providers:

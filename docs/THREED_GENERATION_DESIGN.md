@@ -98,7 +98,7 @@ Stable Fast 3D:
 
 1. Provider Interface、Registry 参照、Job、Artifact、Mock
 2. 入力処理、Hunyuan3D / SF3D Adapter、独立 Worker
-3. GLB / FBX Export とテクスチャ同梱。`has_mesh` と頂点数、glTF 外部参照、accessor / bufferView / FBX 配列の実体を検査する。外部 URI はモデルと同じディレクトリ配下だけを許可し、絶対パスと `..` は拒否する
+3. GLB / FBX Export とテクスチャ同梱。`has_mesh` と頂点数、glTF 外部参照、accessor / bufferView / FBX 配列の実体、data URI の実長、index 値の範囲、FBX の全 Geometry を検査する。指数表記の FBX 数値は拒否しない。外部 URI はモデルと同じディレクトリ配下だけを許可し、絶対パスと `..` は拒否する
 4. Blender 検出、起動、Blend 管理
 5. 再取り込みと Version 比較。編集結果は `reimport/{format}/vNNN` へ複製し、原本は上書きしない。メッシュを確認できないファイルは登録しない。Blender が無い環境では、正常な `.blend` も常時拒否する
 6. UI、プレビュー、Docs、Mock テスト

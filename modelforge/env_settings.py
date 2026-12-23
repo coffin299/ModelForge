@@ -132,7 +132,23 @@ ENV_FIELDS: tuple[dict[str, Any], ...] = (
         "secret": False,
         "first_launch": False,
         "restart_required": False,
-        "help": "llama.cpp の unload URL です。サーバプロセスは止めません。",
+        "help": "外部 llama.cpp の unload URL です。自分で起動したサーバはプロセス停止で外します。",
+    },
+    {
+        "key": "MODELFORGE_LLAMA_SERVER",
+        "label": "llama-server 実行ファイル",
+        "secret": False,
+        "first_launch": False,
+        "restart_required": False,
+        "help": "ローカル LLM 用の llama-server です。未設定なら runtime/engines を探します。",
+    },
+    {
+        "key": "MODELFORGE_DIFFUSERS_PYTHON",
+        "label": "Diffusers Python",
+        "secret": False,
+        "first_launch": False,
+        "restart_required": False,
+        "help": "画像推論 Worker 用の独立 Python です。本体環境は変えません。",
     },
     {
         "key": "MODELFORGE_API_TOKEN",
@@ -164,6 +180,16 @@ _PATH_RULES: dict[str, dict[str, Any]] = {
     "MODELFORGE_SF3D_PYTHON": {
         "kind": "file",
         "names": {"python", "python.exe", "python3", "python3.exe", "python3.11", "python3.11.exe"},
+        "suffixes": {".exe"},
+    },
+    "MODELFORGE_DIFFUSERS_PYTHON": {
+        "kind": "file",
+        "names": {"python", "python.exe", "python3", "python3.exe", "python3.11", "python3.11.exe"},
+        "suffixes": {".exe"},
+    },
+    "MODELFORGE_LLAMA_SERVER": {
+        "kind": "file",
+        "names": {"llama-server", "llama-server.exe"},
         "suffixes": {".exe"},
     },
     "MODELFORGE_HUNYUAN3D_ROOT": {"kind": "dir"},
@@ -254,7 +280,27 @@ def _validate_value(key: str, value: str) -> str:
     # 実行パス系は実在と拡張子を確認する。
     if text and key in _PATH_RULES:
         _validate_path_value(key, text)
+    # URL 系は保存前に scheme / host / port を確認する。
+    if text and key in _URL_KEYS:
+        _validate_url_value(key, text)
     return text
+
+
+def _validate_url_value(key: str, value: str) -> None:
+    """http(s) URL として解釈でき、ポートが範囲内かを確認する。"""
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError as exc:
+        raise ConfigError(f"{key} の URL が不正です。") from exc
+    # 接続先として使うので http/https 以外は受けない。
+    if parsed.scheme not in {"http", "https"}:
+        raise ConfigError(f"{key} は http または https の URL にしてください。")
+    if not parsed.hostname:
+        raise ConfigError(f"{key} にホスト名がありません。")
+    # ポート省略は許可し、指定時だけ範囲を見る。
+    if port is not None and not (1 <= int(port) <= 65535):
+        raise ConfigError(f"{key} のポートが不正です。")
 
 
 def _validate_path_value(key: str, value: str) -> None:
@@ -296,6 +342,16 @@ def _public_value(key: str, value: str) -> str:
     return mask_url_credentials(value)
 
 
+def _is_masked_url_resubmit(key: str, text: str, file_values: dict[str, str]) -> bool:
+    """送信値が既存 URL のマスク表示と同じなら True。"""
+    current = _current_value(key, file_values)
+    if not current:
+        return False
+    masked = mask_url_credentials(current)
+    # マスク結果と一致する再保存だけを既存値保持にする。
+    return bool(masked) and text == masked
+
+
 def mask_url_credentials(value: str) -> str:
     """URL に埋め込まれた user:pass を伏せる。"""
     try:
@@ -335,6 +391,8 @@ def save_env_settings(
     incoming = dict(values or {})
     clear_keys = [str(item) for item in (clear or [])]
     updates: dict[str, str] = {}
+    path = env_file_path(config)
+    file_values = _read_env_map(path)
     for key in list(incoming) + clear_keys:
         # 許可リスト外は拒否し、任意の環境変数を増やさない。
         if key not in _FIELD_MAP:
@@ -350,10 +408,12 @@ def save_env_settings(
         # 秘密欄の空送信は、既存値を消さない。
         if spec["secret"] and not text:
             continue
+        # 画面のマスク済み URL が再送されたら、既存の資格情報を残す。
+        if key in _URL_KEYS and text and _is_masked_url_resubmit(key, text, file_values):
+            continue
         updates[key] = text
     if not updates:
         return public_env_status(config)
-    path = env_file_path(config)
     path.parent.mkdir(parents=True, exist_ok=True)
     # 既存 .env が symlink ならリンク先を書き換えない。
     if path.exists() and path.is_symlink():

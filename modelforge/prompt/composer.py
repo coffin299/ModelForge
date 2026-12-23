@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from modelforge.prompt.formatter import format_prompt, negative_for_view
@@ -121,13 +122,67 @@ _HAIR_COLORS = (
     "auburn",
     "gray",
     "grey",
+    "magenta",
+    "turquoise",
+    "indigo",
+    "maroon",
+    "beige",
+    "ivory",
+    "coral",
+    "mint",
+    "olive",
+    "peach",
 )
 _EYE_COLORS = _HAIR_COLORS + ("amber",)
 _OUTFIT_HINTS = ("coat", "dress", "shirt", "armor", "robe", "jacket", "uniform")
 _HAIR_HINTS = ("hair", "髪")
 _EYE_HINTS = ("eye", "瞳", "目")
-_HAIRSTYLE_HINTS = ("long hair", "short hair", "ponytail", "twintail", "bob cut", "ロング", "ショート")
+_HAIRSTYLE_HINTS = (
+    "long hair",
+    "short hair",
+    "ponytail",
+    "twintail",
+    "bob cut",
+    "ロング",
+    "ショート",
+    "長い髪",
+    "短い髪",
+)
+_HAIRSTYLE_GROUPS = (
+    ("long hair", "長い髪", "ロング"),
+    ("short hair", "短い髪", "ショート"),
+    ("ponytail",),
+    ("twintail",),
+    ("bob cut",),
+)
 _BODY_HINTS = ("muscular", "slim", "petite", "tall", "short body", "筋肉", "長身")
+_ACCESSORY_HINTS = (
+    "accessory",
+    "glasses",
+    "necklace",
+    "earrings",
+    "earring",
+    "hat",
+    "ring",
+    "bracelet",
+    "眼鏡",
+    "ネックレス",
+    "ピアス",
+    "帽子",
+)
+_NON_COLOR_WORDS = {
+    "long",
+    "short",
+    "wavy",
+    "curly",
+    "messy",
+    "straight",
+    "the",
+    "a",
+    "an",
+    "with",
+    "and",
+}
 _JA_COLOR_MAP = {
     "青": "blue",
     "赤い": "red",
@@ -179,23 +234,38 @@ def _drop_conflicts(
         if negative and eyes and eye_hit and eyes in normalized:
             continue
         outfit = str(identity_lock.get("outfit") or "").lower()
-        # 衣装 Lock と違う服の句は採用しない。
+        accessory_items = [
+            str(entry).lower().strip()
+            for entry in accessories
+            if str(entry).strip()
+        ]
+        # negative では Lock 自体を打ち消す衣装・髪型・体型・アクセサリ句を残さない。
+        if negative and outfit and _phrase_matches_outfit(lowered, outfit):
+            continue
+        if negative and hairstyle and _hairstyle_matches(lowered, hairstyle):
+            continue
+        if negative and body and body in lowered:
+            continue
+        if negative and accessory_items and any(entry in lowered for entry in accessory_items):
+            continue
+        # 衣装 Lock と違う服の句は採用しない。トークン1語の重なりでは残さない。
         if outfit and any(hint in lowered for hint in _OUTFIT_HINTS):
-            if outfit not in lowered and not any(
-                token and token in lowered for token in outfit.split()
-            ):
+            if not _phrase_matches_outfit(lowered, outfit):
                 continue
         # 髪型 Lock と違う髪型句は採用しない。
-        if hairstyle and any(hint in lowered for hint in _HAIRSTYLE_HINTS):
-            if hairstyle not in lowered:
+        if hairstyle and any(hint in lowered or hint in item for hint in _HAIRSTYLE_HINTS):
+            if not _hairstyle_matches(lowered, hairstyle) and not _hairstyle_matches(item, hairstyle):
                 continue
         # 体型 Lock と違う body 句は採用しない。
         if body and any(hint in lowered for hint in _BODY_HINTS):
             if body not in lowered:
                 continue
-        # アクセサリ Lock があるとき、別アクセサリ句は採用しない。
-        if accessory_text and "accessory" in lowered and accessory_text not in lowered:
-            continue
+        # アクセサリ Lock があるとき、別物や否定句は採用しない。
+        if accessory_text and _looks_like_accessory(lowered, accessory_items):
+            if _negates_accessory(lowered, accessory_items) or not any(
+                entry in lowered for entry in accessory_items
+            ):
+                continue
         kept.append(item)
     return ", ".join(kept)
 
@@ -212,11 +282,61 @@ def _normalize_color_phrase(phrase: str) -> str:
 def _conflicts_with_lock(phrase: str, locked: str, colors: tuple[str, ...]) -> bool:
     """Lock と矛盾する色指定かを返す。"""
     phrase_colors = [color for color in colors if color in phrase]
+    # リスト外の色語も、hair / eyes の直前にあれば色として扱う。
+    phrase_colors.extend(_unknown_feature_colors(phrase))
     # 色語が無ければ矛盾とはみなさない。
     if not phrase_colors:
         return False
     # Lock に含まれない色があれば矛盾。
     return any(color not in locked for color in phrase_colors)
+
+
+def _unknown_feature_colors(phrase: str) -> list[str]:
+    """既知リストに無い色語を、髪・目の直前から拾う。"""
+    found: list[str] = []
+    for match in re.finditer(r"\b([a-z]+)\s+(hair|eyes?)\b", phrase):
+        word = match.group(1)
+        # 髪型語や冠詞は色ではない。
+        if word in _NON_COLOR_WORDS:
+            continue
+        found.append(word)
+    return found
+
+
+def _phrase_matches_outfit(phrase: str, outfit: str) -> bool:
+    """衣装句が Lock の衣装全体と一致するかを返す。"""
+    # 完全な衣装句を含む場合だけ同一衣装とみなす。
+    if outfit and outfit in phrase:
+        return True
+    return False
+
+
+def _hairstyle_matches(phrase: str, hairstyle: str) -> bool:
+    """髪型句が Lock と同じ髪型グループかを返す。"""
+    lowered = phrase.lower()
+    locked = hairstyle.lower()
+    if locked and locked in lowered:
+        return True
+    for group in _HAIRSTYLE_GROUPS:
+        # Lock と句が同じ別名グループなら一致とみなす。
+        if any(alias in locked for alias in group) and any(alias in lowered for alias in group):
+            return True
+    return False
+
+
+def _looks_like_accessory(phrase: str, accessory_items: list[str]) -> bool:
+    """アクセサリらしい句かを返す。"""
+    if any(hint in phrase for hint in _ACCESSORY_HINTS):
+        return True
+    return any(item in phrase for item in accessory_items)
+
+
+def _negates_accessory(phrase: str, accessory_items: list[str]) -> bool:
+    """Lock のアクセサリを否定する句かを返す。"""
+    if not any(item in phrase for item in accessory_items):
+        return False
+    # no earrings のように否定している句は矛盾として落とす。
+    return bool(re.search(r"\b(no|without|not)\b", phrase)) or phrase.startswith("no ")
 
 
 def _lock_phrases(identity_lock: dict[str, Any]) -> list[str]:

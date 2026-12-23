@@ -10,6 +10,8 @@ from urllib.parse import urlparse
 
 import requests
 
+from modelforge.config import load_config
+from modelforge.engines.llama_runtime import get_llama_runtime
 from modelforge.errors import ProviderError
 from modelforge.prompt.providers.base import PromptEnhancementProvider
 
@@ -33,6 +35,8 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
         self.loaded = False
         # 実際にロードを試みたかどうか。未接続工場インスタンスと区別する。
         self._was_loaded = False
+        # 自分が起動したサーバを止めたかどうか。
+        self._managed = False
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -55,27 +59,56 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
         }
 
     async def get_status(self) -> dict[str, Any]:
+        runtime = get_llama_runtime()
+        if runtime.is_running() and runtime.base_url:
+            self.base_url = runtime.base_url
         try:
             response = await asyncio.to_thread(
                 requests.get,
                 f"{self.base_url}/models",
                 headers=self._headers(),
-                timeout=self.timeout_seconds,
+                timeout=min(self.timeout_seconds, 3),
             )
-            available = response.status_code < 500
+            server_running = response.status_code < 500
         except requests.RequestException:
-            available = False
+            server_running = False
+        config = load_config()
+        model = self.inspect_model_file()
+        can_start = bool(
+            model.get("exists")
+            and runtime.discover_executable(config) is not None
+        )
+        # サーバ未起動でも、GGUF と llama-server があればローカル推論できる。
+        available = server_running or can_start
         return {
             "provider_id": self.provider_id,
             "available": available,
+            "server_running": server_running,
+            "managed_ready": can_start,
             "loaded": self.loaded,
-            "model": self.inspect_model_file(),
+            "model": model,
         }
 
     async def load_model(self, config: dict[str, Any]) -> dict[str, Any]:
-        # 実ロードは llama.cpp サーバ側の責務。ここでは接続確認だけ行う。
+        runtime = get_llama_runtime()
+        app_config = load_config()
+        preferred = self.base_url
+        # 管理中サーバ、未起動、モデル差し替えを ensure_started 側で扱う。
+        if runtime.is_running() or not runtime.server_reachable(preferred):
+            started = await asyncio.to_thread(
+                runtime.ensure_started,
+                app_config,
+                self.model_path,
+                preferred,
+            )
+            self.base_url = started
+            # 自分が起動したときだけ、eject でプロセスを止める。
+            self._managed = runtime.is_running()
+        else:
+            # 先に動いている外部サーバは止めない。
+            self._managed = False
         status = await self.get_status()
-        if not status["available"]:
+        if not status.get("server_running"):
             raise ProviderError("llama.cpp サーバに接続できません。")
         self.loaded = True
         self._was_loaded = True
@@ -94,6 +127,17 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
                 "not_loaded": True,
                 "unload_kind": "not_loaded",
                 "detail": "llama.cpp は未ロードのため常駐なしとして扱います。",
+            }
+        # 自分が起動したサーバはプロセスごと止め、VRAM を返す。
+        if self._managed:
+            stopped = get_llama_runtime().stop()
+            self._managed = False
+            self._was_loaded = False
+            return {
+                "provider_id": self.provider_id,
+                "loaded": False,
+                "ejected": bool(stopped),
+                "unload_kind": "managed_process",
             }
         warnings: list[str] = []
         # サーバが落ちているなら、こちらが保持している VRAM は無い。

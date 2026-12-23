@@ -124,6 +124,13 @@ function syncSelectValue(selectId, inputId) {
   if (select.value) input.value = select.value;
 }
 
+async function refreshEngineStatus() {
+  const status = await api("/api/engines");
+  const box = document.getElementById("engineStatus");
+  if (box) box.textContent = JSON.stringify(status, null, 2);
+  return status;
+}
+
 async function refreshGpuStatus() {
   const status = await api("/api/gpu/status");
   const gpu = status.gpu || status;
@@ -147,7 +154,9 @@ async function refreshLlmStatus() {
     const status = await api("/api/llm/status");
     if (status.available) {
       state.llmProvider = "llama_cpp";
-      document.getElementById("llmStatus").textContent = "Qwen3.5 9B 稼働中";
+      document.getElementById("llmStatus").textContent = status.server_running
+        ? "ローカル LLM 稼働中"
+        : "ローカル LLM 起動可能";
     } else {
       state.llmProvider = "mock";
       document.getElementById("llmStatus").textContent = "LLM 未接続 / mock を使用";
@@ -1114,6 +1123,28 @@ document.getElementById("backupBlendBtn").onclick = async () => {
 };
 
 document.getElementById("refreshGpuBtn").onclick = () => refreshGpuStatus();
+document.getElementById("refreshEngineBtn").onclick = () => refreshEngineStatus().catch((error) => {
+  document.getElementById("engineInstallStatus").textContent = String(error);
+});
+document.getElementById("installEngineBtn").onclick = async () => {
+  const statusNode = document.getElementById("engineInstallStatus");
+  if (!document.getElementById("acceptEngineInstall").checked) {
+    statusNode.textContent = "導入に同意してください。";
+    return;
+  }
+  statusNode.textContent = "ローカル推論エンジンを導入しています。完了まで操作を続けられます。";
+  try {
+    const result = await api("/api/engines/install", {
+      method: "POST",
+      body: JSON.stringify({ consent: true, llama: true, diffusers: true }),
+    });
+    document.getElementById("engineStatus").textContent = JSON.stringify(result.status || result, null, 2);
+    statusNode.textContent = "ローカル推論エンジンを導入しました。";
+    await refreshLlmStatus();
+  } catch (error) {
+    statusNode.textContent = String(error);
+  }
+};
 document.getElementById("ejectGpuBtn").onclick = async () => {
   const result = await api("/api/gpu/eject", { method: "POST" });
   document.getElementById("gpuStatus").textContent = JSON.stringify(result, null, 2);
@@ -1221,6 +1252,7 @@ applyResolution();
 renderReferences([]);
 Promise.all([
   refreshGpuStatus(),
+  refreshEngineStatus(),
   refreshLlmStatus(),
   loadCharacters(),
   loadModels(),

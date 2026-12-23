@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import struct
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote_to_bytes
 
 from modelforge.errors import ThreeDError
 
@@ -210,17 +212,25 @@ def _inspect_glb(path: Path) -> dict[str, Any]:
                 raise ThreeDError("GLB の BIN チャンクが壊れています。")
     stats = _stats_from_gltf(payload)
     buffers = payload.get("buffers") or []
+    bin_blob = b""
+    # JSON の後ろに BIN チャンクがあれば本体も取る。
+    if json_end + 8 <= len(data):
+        bin_len, bin_type = struct.unpack_from("<II", data, json_end)
+        if bin_type == _BIN_CHUNK and json_end + 8 + bin_len <= len(data):
+            bin_blob = data[json_end + 8 : json_end + 8 + bin_len]
     # 埋め込み buffer は BIN 長と byteLength を突き合わせる。
-    actual_sizes = [bin_length]
+    blobs = _gltf_buffer_blobs(path, payload, embedded=bin_blob)
+    actual_sizes = [len(item) for item in blobs] if blobs is not None else [bin_length]
     if buffers:
         declared = int(buffers[0].get("byteLength") or 0)
         uri = str(buffers[0].get("uri") or "")
-        if not uri and (bin_length <= 0 or declared > bin_length):
+        actual = actual_sizes[0] if actual_sizes else 0
+        if not uri and (bin_length <= 0 or declared > bin_length or declared > actual):
             stats["has_mesh"] = False
             stats.setdefault("warnings", []).append(
                 "GLB の BIN 長または buffer.byteLength が不正です。"
             )
-    if not _gltf_structure_ok(payload, actual_sizes):
+    if blobs is None or not _gltf_structure_ok(payload, actual_sizes, blobs):
         stats["has_mesh"] = False
         stats.setdefault("warnings", []).append(
             "glTF の accessor / bufferView / buffer 実体が一致しません。"
@@ -238,8 +248,9 @@ def _inspect_gltf(path: Path) -> dict[str, Any]:
         stats.setdefault("warnings", []).append(
             "外部参照が見つかりません: " + ", ".join(missing)
         )
-    actual_sizes = _gltf_buffer_sizes(path, payload)
-    if actual_sizes is None or not _gltf_structure_ok(payload, actual_sizes):
+    blobs = _gltf_buffer_blobs(path, payload)
+    actual_sizes = [len(item) for item in blobs] if blobs is not None else None
+    if actual_sizes is None or blobs is None or not _gltf_structure_ok(payload, actual_sizes, blobs):
         stats["has_mesh"] = False
         stats.setdefault("warnings", []).append(
             "glTF の accessor / bufferView / buffer 実体が一致しません。"
@@ -289,11 +300,44 @@ def resolve_gltf_uri(root: Path, uri: str) -> Path:
 
 def _gltf_buffer_sizes(path: Path, payload: dict[str, Any]) -> list[int] | None:
     """外部 buffer の実ファイルサイズを返す。解決できない参照があれば None。"""
-    sizes: list[int] = []
-    for item in payload.get("buffers") or []:
+    blobs = _gltf_buffer_blobs(path, payload)
+    if blobs is None:
+        return None
+    return [len(item) for item in blobs]
+
+
+def _decode_data_uri(uri: str) -> bytes | None:
+    """data URI の実バイト列を返す。壊れていれば None。"""
+    if not uri.startswith("data:") or "," not in uri:
+        return None
+    header, payload = uri.split(",", 1)
+    try:
+        # base64 と percent-encoding の両方を実体長の対象にする。
+        if ";base64" in header.lower():
+            return base64.b64decode(payload, validate=False)
+        return unquote_to_bytes(payload)
+    except (ValueError, TypeError):
+        return None
+
+
+def _gltf_buffer_blobs(
+    path: Path,
+    payload: dict[str, Any],
+    embedded: bytes | None = None,
+) -> list[bytes] | None:
+    """各 buffer の実バイト列を返す。解決できない参照があれば None。"""
+    blobs: list[bytes] = []
+    for index, item in enumerate(payload.get("buffers") or []):
         uri = str(item.get("uri") or "")
-        if not uri or uri.startswith("data:"):
-            sizes.append(int(item.get("byteLength") or 0))
+        # GLB の先頭 buffer は BIN チャンクが実体。
+        if not uri:
+            blobs.append(embedded or b"")
+            continue
+        if uri.startswith("data:"):
+            decoded = _decode_data_uri(uri)
+            if decoded is None:
+                return None
+            blobs.append(decoded)
             continue
         try:
             target = resolve_gltf_uri(path.parent, uri)
@@ -301,8 +345,8 @@ def _gltf_buffer_sizes(path: Path, payload: dict[str, Any]) -> list[int] | None:
             return None
         if not target.is_file():
             return None
-        sizes.append(target.stat().st_size)
-    return sizes
+        blobs.append(target.read_bytes())
+    return blobs
 
 
 _COMPONENT_SIZES = {
@@ -324,7 +368,11 @@ _TYPE_COUNTS = {
 }
 
 
-def _gltf_structure_ok(payload: dict[str, Any], actual_sizes: list[int]) -> bool:
+def _gltf_structure_ok(
+    payload: dict[str, Any],
+    actual_sizes: list[int],
+    blobs: list[bytes] | None = None,
+) -> bool:
     """accessor / bufferView が buffer 実体の範囲に収まるかを返す。"""
     buffers = payload.get("buffers") or []
     views = payload.get("bufferViews") or []
@@ -342,8 +390,8 @@ def _gltf_structure_ok(payload: dict[str, Any], actual_sizes: list[int]) -> bool
             return False
         declared_sizes.append(declared)
     for view in views:
-        buffer_index = int(view.get("buffer") or 0)
-        if buffer_index < 0 or buffer_index >= len(declared_sizes):
+        buffer_index = view.get("buffer")
+        if not isinstance(buffer_index, int) or buffer_index < 0 or buffer_index >= len(declared_sizes):
             return False
         offset = int(view.get("byteOffset") or 0)
         length = int(view.get("byteLength") or 0)
@@ -353,14 +401,21 @@ def _gltf_structure_ok(payload: dict[str, Any], actual_sizes: list[int]) -> bool
             return False
     for accessor in accessors:
         view_index = accessor.get("bufferView")
+        component = accessor.get("componentType")
+        type_name = accessor.get("type")
+        count = accessor.get("count")
+        # 型が整数でない accessor は信用しない。
+        if not isinstance(component, int) or not isinstance(count, int) or not isinstance(type_name, str):
+            return False
+        if component not in _COMPONENT_SIZES or type_name not in _TYPE_COUNTS or count <= 0:
+            return False
+        # bufferView が無い accessor は、実体の裏付けが無いので mesh 用途では認めない。
         if view_index is None:
+            # mesh があるファイルで bufferView 無し accessor は count の裏付けが無い。
+            if meshes:
+                return False
             continue
         if not isinstance(view_index, int) or view_index < 0 or view_index >= len(views):
-            return False
-        component = int(accessor.get("componentType") or 0)
-        type_name = str(accessor.get("type") or "")
-        count = int(accessor.get("count") or 0)
-        if component not in _COMPONENT_SIZES or type_name not in _TYPE_COUNTS or count <= 0:
             return False
         element = _COMPONENT_SIZES[component] * _TYPE_COUNTS[type_name]
         view = views[view_index]
@@ -372,6 +427,7 @@ def _gltf_structure_ok(payload: dict[str, Any], actual_sizes: list[int]) -> bool
         needed = view_offset + (count - 1) * stride + element
         if view_offset < 0 or needed > int(view.get("byteLength") or 0):
             return False
+    blob_list = blobs or []
     for mesh in meshes:
         for primitive in mesh.get("primitives") or []:
             attrs = primitive.get("attributes") or {}
@@ -379,12 +435,72 @@ def _gltf_structure_ok(payload: dict[str, Any], actual_sizes: list[int]) -> bool
             # POSITION が無い、または範囲外ならメッシュとして認めない。
             if not isinstance(pos, int) or pos < 0 or pos >= len(accessors):
                 return False
+            # POSITION は bufferView と実 count が必要。
+            if accessors[pos].get("bufferView") is None:
+                return False
             indices = primitive.get("indices")
             if indices is not None and (
                 not isinstance(indices, int) or indices < 0 or indices >= len(accessors)
             ):
                 return False
+            if isinstance(indices, int):
+                if accessors[indices].get("bufferView") is None:
+                    return False
+                if not _gltf_indices_in_range(accessors, views, blob_list, pos, indices):
+                    return False
     return True
+
+
+def _gltf_indices_in_range(
+    accessors: list[dict[str, Any]],
+    views: list[dict[str, Any]],
+    blobs: list[bytes],
+    pos_index: int,
+    indices_index: int,
+) -> bool:
+    """index 値が POSITION の頂点数に収まるかを返す。"""
+    values = _read_scalar_accessor(accessors[indices_index], views, blobs)
+    if values is None:
+        return False
+    vertex_count = int(accessors[pos_index].get("count") or 0)
+    # 範囲外 index が1つでもあればメッシュとして認めない。
+    return all(0 <= value < vertex_count for value in values)
+
+
+def _read_scalar_accessor(
+    accessor: dict[str, Any],
+    views: list[dict[str, Any]],
+    blobs: list[bytes],
+) -> list[int] | None:
+    """SCALAR accessor の整数値を読む。"""
+    view_index = accessor.get("bufferView")
+    if not isinstance(view_index, int) or view_index < 0 or view_index >= len(views):
+        return None
+    view = views[view_index]
+    buffer_index = view.get("buffer")
+    if not isinstance(buffer_index, int) or buffer_index < 0 or buffer_index >= len(blobs):
+        return None
+    component = int(accessor.get("componentType") or 0)
+    if component not in {5121, 5123, 5125}:
+        return None
+    count = int(accessor.get("count") or 0)
+    width = _COMPONENT_SIZES[component]
+    stride = int(view.get("byteStride") or width)
+    start = int(view.get("byteOffset") or 0) + int(accessor.get("byteOffset") or 0)
+    blob = blobs[buffer_index]
+    values: list[int] = []
+    for item in range(count):
+        offset = start + item * stride
+        if offset < 0 or offset + width > len(blob):
+            return None
+        raw = blob[offset : offset + width]
+        if component == 5121:
+            values.append(raw[0])
+        elif component == 5123:
+            values.append(struct.unpack_from("<H", raw, 0)[0])
+        else:
+            values.append(struct.unpack_from("<I", raw, 0)[0])
+    return values
 
 
 def _stats_from_gltf(payload: dict[str, Any]) -> dict[str, Any]:
@@ -432,26 +548,38 @@ def _inspect_fbx(path: Path) -> dict[str, Any]:
     text = raw.decode("utf-8", errors="replace")
     if "FBXHeaderExtension" not in text and "FBXVersion" not in text:
         raise ThreeDError("FBX として読めません。")
-    vertex_count = None
-    face_count = None
+    vertex_count = 0
+    face_count = 0
     arrays_match = True
-    if "Vertices:" in text:
-        declared = _fbx_array_count(text, "Vertices:")
-        actual = _fbx_array_body_count(text, "Vertices:")
-        # 宣言件数と本体の数値数が違う FBX はメッシュとして認めない。
-        if declared is None or actual is None or declared != actual:
-            arrays_match = False
-            warnings.append("FBX の Vertices 宣言と本体が一致しません。")
-        elif declared is not None:
-            vertex_count = declared // 3
-    if "PolygonVertexIndex:" in text:
-        declared_idx = _fbx_array_count(text, "PolygonVertexIndex:")
-        actual_idx = _fbx_array_body_count(text, "PolygonVertexIndex:")
-        if declared_idx is None or actual_idx is None or declared_idx != actual_idx:
-            arrays_match = False
-            warnings.append("FBX の PolygonVertexIndex 宣言と本体が一致しません。")
-        # 面数は PolygonVertexIndex 内の負の終端だけを数える。
-        face_count = _fbx_polygon_count(text)
+    geometries = _fbx_geometry_blocks(text)
+    # Geometry が無い ASCII は、従来どおり全体から配列を探す。
+    blocks = geometries or [text]
+    for block in blocks:
+        if "Vertices:" in block:
+            declared = _fbx_array_count(block, "Vertices:")
+            actual = _fbx_array_body_count(block, "Vertices:")
+            # 宣言件数と本体の数値数が違う FBX はメッシュとして認めない。
+            if declared is None or actual is None or declared != actual:
+                arrays_match = False
+                warnings.append("FBX の Vertices 宣言と本体が一致しません。")
+            elif declared is not None:
+                vertex_count += declared // 3
+                if not _fbx_indices_in_range(block, declared // 3):
+                    arrays_match = False
+                    warnings.append("FBX の PolygonVertexIndex が頂点数の範囲外です。")
+        if "PolygonVertexIndex:" in block:
+            declared_idx = _fbx_array_count(block, "PolygonVertexIndex:")
+            actual_idx = _fbx_array_body_count(block, "PolygonVertexIndex:")
+            if declared_idx is None or actual_idx is None or declared_idx != actual_idx:
+                arrays_match = False
+                warnings.append("FBX の PolygonVertexIndex 宣言と本体が一致しません。")
+            counted = _fbx_polygon_count(block)
+            if counted:
+                face_count += counted
+    if not vertex_count:
+        vertex_count = None
+    if not face_count:
+        face_count = None
     has_uv = "LayerElementUV" in text
     has_material = "Material:" in text
     has_faces = bool(face_count) and face_count > 0
@@ -467,6 +595,39 @@ def _inspect_fbx(path: Path) -> dict[str, Any]:
         "has_mesh": bool(vertex_count) and vertex_count > 0 and has_faces and arrays_match,
         "warnings": warnings,
     }
+
+
+def _fbx_geometry_blocks(text: str) -> list[str]:
+    """ASCII FBX の Geometry ブロックを返す。"""
+    blocks: list[str] = []
+    start = 0
+    while True:
+        index = text.find("Geometry:", start)
+        if index < 0:
+            break
+        brace = text.find("{", index)
+        if brace < 0:
+            break
+        end = _matching_brace(text, brace)
+        if end < 0:
+            blocks.append(text[index:])
+            break
+        blocks.append(text[index : end + 1])
+        start = end + 1
+    return blocks
+
+
+def _matching_brace(text: str, start: int) -> int:
+    """start の { に対応する } 位置を返す。"""
+    depth = 0
+    for index in range(start, len(text)):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+    return -1
 
 
 def _fbx_array_count(text: str, marker: str) -> int | None:
@@ -496,9 +657,50 @@ def _fbx_array_body_count(text: str, marker: str) -> int | None:
     for token in body.replace(",", " ").split():
         # a: などのラベルは数えず、数値だけを配列要素とする。
         raw = token[2:] if token.startswith("a:") else token
-        if raw.lstrip("-").replace(".", "", 1).isdigit():
+        if _fbx_is_number(raw):
             count += 1
     return count
+
+
+def _fbx_is_number(token: str) -> bool:
+    """整数、小数、指数表記を FBX の数値として認める。"""
+    try:
+        float(token)
+        return True
+    except ValueError:
+        return False
+
+
+def _fbx_index_value(token: str) -> int | None:
+    """PolygonVertexIndex の 1 要素を 0 始まり頂点番号へ直す。"""
+    if not _fbx_is_number(token):
+        return None
+    value = int(float(token))
+    # 負数は面の終端で、絶対値から 1 を引いた番号が頂点。
+    if value < 0:
+        return -value - 1
+    return value
+
+
+def _fbx_indices_in_range(text: str, vertex_count: int) -> bool:
+    """PolygonVertexIndex が頂点数の範囲に収まるかを返す。"""
+    marker = "PolygonVertexIndex:"
+    index = text.find(marker)
+    if index < 0:
+        return True
+    start = text.find("{", index)
+    end = text.find("}", start)
+    if start < 0 or end < 0:
+        return False
+    body = text[start + 1 : end]
+    for token in body.replace(",", " ").split():
+        raw = token[2:] if token.startswith("a:") else token
+        value = _fbx_index_value(raw)
+        if value is None:
+            continue
+        if value < 0 or value >= vertex_count:
+            return False
+    return True
 
 
 def _fbx_polygon_count(text: str) -> int | None:
@@ -515,24 +717,30 @@ def _fbx_polygon_count(text: str) -> int | None:
     # FBX は各面の最終インデックスを負数で閉じる。
     count = 0
     for token in body.replace(",", " ").split():
+        raw = token[2:] if token.startswith("a:") else token
         # 負の終端だけを 1 面として数える。
-        if token.startswith("-") and token[1:].isdigit():
+        if raw.startswith("-") and _fbx_is_number(raw):
             count += 1
     return count
 
 
 def _inspect_obj(path: Path) -> dict[str, Any]:
     """OBJ の頂点と面を数える。"""
-    vertices = 0
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    vertices = sum(1 for line in lines if line.startswith("v "))
     faces = 0
     uvs = 0
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        if line.startswith("v "):
-            vertices += 1
-        elif line.startswith("f "):
+    indices_ok = True
+    warnings: list[str] = []
+    for line in lines:
+        if line.startswith("f "):
             faces += 1
+            if not _obj_face_indices_ok(line, vertices):
+                indices_ok = False
         elif line.startswith("vt "):
             uvs += 1
+    if not indices_ok:
+        warnings.append("OBJ の面 index が頂点数の範囲外です。")
     return {
         "vertex_count": vertices,
         "face_count": faces,
@@ -540,9 +748,26 @@ def _inspect_obj(path: Path) -> dict[str, Any]:
         "material_count": 0,
         "texture_count": 0,
         "uv_set_count": 1 if uvs else 0,
-        "has_mesh": vertices > 0 and faces > 0,
-        "warnings": [],
+        "has_mesh": vertices > 0 and faces > 0 and indices_ok,
+        "warnings": warnings,
     }
+
+
+def _obj_face_indices_ok(line: str, vertices: int) -> bool:
+    """OBJ の面 index が現在の頂点数に収まるかを返す。"""
+    parts = line.split()[1:]
+    if not parts:
+        return False
+    for part in parts:
+        raw = part.split("/")[0]
+        try:
+            index = int(raw)
+        except ValueError:
+            return False
+        # OBJ は 1 始まり。負数は末尾からの相対。
+        if index == 0 or abs(index) > vertices:
+            return False
+    return True
 
 
 def compare_stats(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:

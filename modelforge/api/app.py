@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import ipaddress
 import json
 import os
 import secrets
+import socket
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -23,6 +25,7 @@ from modelforge.download.manager import download_model
 from modelforge.errors import ModelForgeError
 from modelforge.license_gate import DownloadConsent, ensure_download_allowed
 from modelforge.registry import get_model, load_registry
+from modelforge.engines.setup import engine_status, install_engines
 from modelforge.env_settings import current_api_token, public_env_status, save_env_settings
 from modelforge.setup_state import load_setup, registry_payload, save_setup
 from modelforge.gpu.manager import GpuResourceManager
@@ -189,6 +192,12 @@ class EnvSettingsRequest(BaseModel):
     clear: list[str] = Field(default_factory=list)
 
 
+class EngineInstallRequest(BaseModel):
+    consent: bool = False
+    llama: bool = True
+    diffusers: bool = True
+
+
 def create_app() -> FastAPI:
     """設定を読み、API と UI を組み立てる。"""
     config = load_config()
@@ -221,7 +230,6 @@ def create_app() -> FastAPI:
     app = FastAPI(title="ModelForge", version="0.4.1")
     # GUI からの env 更新を、HTML を読める同一オリジン操作に限る。
     env_csrf = secrets.token_urlsafe(32)
-    allowed_hosts = {"127.0.0.1", "localhost", "::1", "testserver"}
 
     def _host_name(request: Request) -> str:
         """Host ヘッダからポートを除いた名前を返す。"""
@@ -231,6 +239,10 @@ def create_app() -> FastAPI:
             end = host.find("]")
             return host[1:end] if end > 0 else host
         return host.split(":")[0]
+
+    def _host_allowed(name: str) -> bool:
+        """待ち受け設定に応じて Host を許可する。DNS リバインディング名は拒否する。"""
+        return name in _allowed_request_hosts()
 
     def _token_matches(request: Request, token: str) -> bool:
         """Bearer か専用ヘッダが現在の API トークンと一致するか。"""
@@ -252,7 +264,7 @@ def create_app() -> FastAPI:
         path = request.url.path
         protected = path.startswith("/api/") or path in {"/docs", "/openapi.json", "/redoc"}
         # DNS リバインディングで別 Host から API を叩かせない。
-        if protected and _host_name(request) not in allowed_hosts:
+        if protected and not _host_allowed(_host_name(request)):
             return JSONResponse(status_code=400, content={"detail": "許可されていない Host です。"})
         api_token = current_api_token()
         if api_token and protected:
@@ -575,6 +587,30 @@ def create_app() -> FastAPI:
     @app.get("/api/llm/status")
     async def llm_status():
         return await llm_provider(None).get_status()
+
+    @app.get("/api/engines")
+    async def engines_status():
+        return engine_status(config)
+
+    @app.post("/api/engines/install")
+    async def engines_install(request: Request, body: EngineInstallRequest):
+        # バイナリ取得と独立環境作成は、画面操作か API トークンに限る。
+        token = current_api_token()
+        csrf_ok = _env_csrf_ok(request)
+        token_ok = bool(token) and _token_matches(request, token)
+        if not csrf_ok and not token_ok:
+            raise HTTPException(
+                status_code=401,
+                detail="ローカル推論エンジンの導入には画面操作か API トークンが必要です。",
+            )
+        # 同意なしではバイナリ取得も独立環境作成もしない。
+        return await asyncio.to_thread(
+            install_engines,
+            config,
+            consent=body.consent,
+            llama=body.llama,
+            diffusers=body.diffusers,
+        )
 
     @app.get("/api/ui/prefs")
     async def get_ui_prefs():
@@ -1031,3 +1067,66 @@ def create_app() -> FastAPI:
         }
 
     return app
+
+
+def _allowed_request_hosts() -> set[str]:
+    """API が受け付ける Host 名。外部 bind 時は LAN 名も足す。"""
+    hosts = {"127.0.0.1", "localhost", "::1", "testserver"}
+    extra = os.environ.get("MODELFORGE_ALLOWED_HOSTS", "")
+    for item in extra.split(","):
+        name = item.strip().lower().strip("[]")
+        # 追加許可は空要素を捨てる。
+        if name:
+            hosts.add(name)
+    bind = os.environ.get("MODELFORGE_BIND_HOST", "127.0.0.1").strip().lower().strip("[]")
+    loopback = bind in {"", "127.0.0.1", "localhost", "::1"}
+    # ループバック待ち受けでは、従来どおりローカル Host だけを許す。
+    if loopback:
+        return hosts
+    if bind not in {"0.0.0.0", "::"}:
+        hosts.add(bind)
+    hosts.update(_local_interface_hosts())
+    return hosts
+
+
+def _local_interface_hosts() -> set[str]:
+    """このマシンのホスト名とインターフェース IP を集める。"""
+    found: set[str] = set()
+    try:
+        hostname = socket.gethostname().strip().lower()
+        if hostname:
+            found.add(hostname)
+        fqdn = socket.getfqdn().strip().lower()
+        if fqdn:
+            found.add(fqdn)
+    except OSError:
+        hostname = ""
+    names = [hostname] if hostname else []
+    names.append("localhost")
+    for name in names:
+        try:
+            for info in socket.getaddrinfo(name, None):
+                address = str(info[4][0]).split("%")[0].lower()
+                if address:
+                    found.add(address)
+        except OSError:
+            continue
+    # 既定経路のローカル IP も、名前解決に出ない環境向けに足す。
+    for family, probe in ((socket.AF_INET, "8.8.8.8"), (socket.AF_INET6, "2001:4860:4860::8888")):
+        try:
+            sock = socket.socket(family, socket.SOCK_DGRAM)
+            sock.connect((probe, 80))
+            address = str(sock.getsockname()[0]).split("%")[0].lower()
+            sock.close()
+            if address:
+                found.add(address)
+        except OSError:
+            continue
+    cleaned: set[str] = set()
+    for item in found:
+        try:
+            parsed = ipaddress.ip_address(item)
+            cleaned.add(str(parsed))
+        except ValueError:
+            cleaned.add(item)
+    return cleaned

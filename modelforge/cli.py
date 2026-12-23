@@ -88,6 +88,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             if not loopback:
                 print("警告: 外部インターフェースで待ち受けます。API トークン認証を使います。")
+            # Host 許可リストが bind 先を見られるよう、起動前に残す。
+            os.environ["MODELFORGE_BIND_HOST"] = host
             uvicorn.run(
                 "modelforge.api.app:create_app",
                 factory=True,

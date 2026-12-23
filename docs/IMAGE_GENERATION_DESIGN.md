@@ -73,11 +73,11 @@ modelforge/
 - mock: テスト用
 - forge: 外部 Forge API
 - comfyui: 外部 ComfyUI API。Workflow は Adapter 内
-- diffusers: 独立 Worker。未導入なら明確に失敗
+- diffusers: 独立 Worker。未導入なら明確に失敗。導入後は選択 Checkpoint から txt2img する
 - cloud: インターフェースと Capability。具体サービスは未接続の Adapter
 - llm mock / llama.cpp OpenAI 互換 API
 - 画像 Checkpoint / VAE と LLM GGUF はファイルパスで指定し、`runtime/ui_prefs.json` に保存する。削除済みの保存パスは空へ落とし、未指定項目は再検証しない。LLM の名前指定は `.gguf` 必須。画像の名前指定は対応拡張子必須。手編集の不正値は GET で空へ落とす。保存失敗は UI に理由を出す
-- ModelForge は llama.cpp サーバを起動しない。GGUF の実ロードは起動済みサーバ側の責務とする
+- 外部 llama.cpp が応答すればそれを使う。応答が無く、GGUF と llama-server があるときは ModelForge がローカル起動する。自分が起動したサーバは eject 時に止める。ユーザーが先に起動したサーバは止めない
 
 接続できない場合はエラーを返し、成功したように見せない。
 
@@ -95,7 +95,7 @@ Composer の優先順位:
 4. LLM 補完
 5. モデル別 Formatter
 
-LLM 出力は JSON Schema で検証する。失敗時はユーザー入力を保持する。生成入口でも `llm_payload` を検証し、未検証 JSON は Provider へ渡さない。`positive_prompt` を指定しても Composer 結果を正とし、Identity Lock と矛盾する髪色・目色は下位句から除く。存在しない `character_id` は拒否する。
+LLM 出力は JSON Schema で検証する。失敗時はユーザー入力を保持する。生成入口でも `llm_payload` を検証し、未検証 JSON は Provider へ渡さない。`positive_prompt` を指定しても Composer 結果を正とし、Identity Lock と矛盾する髪色・目色・衣装・髪型・体型・アクセサリは下位句から除く。衣装はトークン1語の重なりでは残さず、リスト外の色語や `長い髪` も矛盾として扱う。negative 内の Lock 打ち消しも除く。存在しない `character_id` は拒否する。
 
 ## 7. GPU と低 VRAM
 
@@ -106,7 +106,7 @@ LLM 出力は JSON Schema で検証する。失敗時はユーザー入力を保
 3. 処理後にそのモデルを VRAM から外す
 4. VRAM 不足なら全 eject のあと再計測する
 
-Forge は `/sdapi/v1/unload-checkpoint`、ComfyUI は `/free` を使う。llama.cpp は unload API があれば呼び、ユーザーのサーバプロセスは止めない。unload できない場合は警告を返し、解放できたふりはしない。
+Forge は `/sdapi/v1/unload-checkpoint`、ComfyUI は `/free` を使う。自分で起動した llama-server はプロセス停止で外す。外部 llama.cpp は unload API があれば呼び、ユーザーのサーバプロセスは止めない。unload できない場合は警告を返し、解放できたふりはしない。
 
 追加の制御:
 
@@ -148,7 +148,7 @@ py -3.11 -m modelforge serve
 
 既定 URL は `http://127.0.0.1:8765`。初期画像生成 Provider は mock。初回起動では環境設定画面を出し、`HF_TOKEN` などを `.env` へ保存できる。`PUT /api/env` は画面の CSRF か現在の API トークンが無いと拒否する。実行ファイルパスは絶対パス・実在・許可した名前または拡張子を確認する。`MODELFORGE_API_TOKEN` は保存直後から認証へ使い、無認証では消去できない。URL 資格情報は応答で伏せ、`.env` は所有者だけが読める権限で書き、固定名 `.env.tmp` は使わない。秘密値は API 応答へ含めない。gated モデルはトークン設定後も、同じ Hugging Face アカウントで利用条件へ同意していないと取得できない。未対応の `init_image` / `denoise` は黙殺せず拒否する。画像が確定していない submitted 結果へ `result_id` は発行しない。
 
-既定のループバック待ち受けはローカル専用で、トークン未設定の外部公開はしない。`--host 0.0.0.0` などループバック以外で待ち受ける場合は `MODELFORGE_API_TOKEN` が必要。トークン設定時は `/api/` と `/docs` に `Authorization: Bearer` または `X-ModelForge-Token` が必要。比較は定数時間で行う。モデルスキャンは `models` / `loras` / `llm` 配下だけを許可し、解決後にルート外へ出るシンボリックリンクは数えない。`.env*`、`.envrc`、`id_rsa`、`credentials.json` は読み込み拒否する。
+既定のループバック待ち受けはローカル専用で、トークン未設定の外部公開はしない。`--host 0.0.0.0` などループバック以外で待ち受ける場合は `MODELFORGE_API_TOKEN` が必要。外部 bind 時は、このマシンの LAN IP とホスト名を Host 許可へ足す。`MODELFORGE_ALLOWED_HOSTS` で追加 Host を指定できる。`evil.example` のような別名 Host は拒否する。トークン設定時は `/api/` と `/docs` に `Authorization: Bearer` または `X-ModelForge-Token` が必要。比較は定数時間で行う。モデルスキャンは `models` / `loras` / `llm` 配下だけを許可し、解決後にルート外へ出るシンボリックリンクは数えない。`.env*`、`.envrc`、`id_rsa`、`credentials.json` は読み込み拒否する。URL の資格情報は応答で伏せ、マスク済み URL の再保存では既存値を残す。不正なポートの URL は保存前に拒否する。
 
-画像生成は `/api/image/jobs` で開始し、job_id を返してからキャンセルできるようにする。Worker の setsid 子孫は、起動後に見えた PID を記録して残存確認する。記録前に親が死に二重 fork した子孫は追跡できないことがあり、その場合の完全停止は保証しない。学習は queued で返し、終了時に `finish("training")` で GPU ロックを返す。複数視点は承認後に同じセッションで次方向を生成する。承認済み結果の `image_path` が空なら参照画像として渡さない。
+画像生成は `/api/image/jobs` で開始し、job_id を返してからキャンセルできるようにする。Worker の setsid 子孫と、subreaper 配下へ付け替わった子孫は PID と開始時刻で残存確認する。引き取ったゾンビは Popen の子を横取りせず waitpid し、ゾンビを生存とはみなさない。孫が残っているときは stopped と申告しない。学習は queued で返し、終了時に `finish("training")` で GPU ロックを返す。複数視点は承認後に同じセッションで次方向を生成する。承認済み結果の `image_path` が空なら参照画像として渡さない。
 

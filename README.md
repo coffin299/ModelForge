@@ -10,26 +10,27 @@
 ローカルの画像生成、プロンプト用 LLM、キャラクター管理、LoRA、3D、Blender をつなぐオーケストレーションアプリです。  
 モデル本体は Git に置かず、手元の Checkpoint / LoRA / GGUF をパスで指定して使います。
 
-画像生成エンジン、LLM、Character System、LoRA 学習は分離しています。Forge、ComfyUI、llama.cpp、Blender は、起動済みまたはインストール済みの環境へ接続します。
+画像生成エンジン、LLM、Character System、LoRA 学習は分離しています。Forge、ComfyUI、Blender は外部環境へ接続します。画像と LLM は、設定画面で導入した llama-server と Diffusers Worker をこのアプリが起動して単体推論できます。
 
 ## できること
 
 | 領域 | 内容 |
 | --- | --- |
 | モデル管理 | レジストリ、ライセンス確認付きダウンロード、ディレクトリ走査 |
-| 画像生成 | mock / Forge / ComfyUI / Diffusers Worker / Cloud 土台 |
+| 画像生成 | mock / ローカル Diffusers / Forge / ComfyUI / Cloud 土台 |
 | プロンプト | Character Sheet Planner、Prompt Enhancement、Prompt Composer |
 | キャラクター | Identity Lock、Profile、Reference Set、複数視点の順次生成と承認 |
 | LoRA | 登録、Stack、Weight、互換性警告、データセット作成、mock / 外部 Worker 学習 |
 | 3D / Blender | Hunyuan3D-2mv、Stable Fast 3D、GLB プレビュー、FBX Export、再取り込み |
 | 実行環境 | GPU 状態確認、低 VRAM 向けの順次ロードと使用後 eject |
 
-Checkpoint / VAE / LLM はファイルパスで指定し、選択内容を保存します。LLM の実ロードは、起動済みの llama.cpp が担当します。
+Checkpoint / VAE / LLM はファイルパスで指定し、選択内容を保存します。外部 llama.cpp が無いときは、選択した GGUF で llama-server を起動します。
 
 ## 制限
 
 - Forge / ComfyUI は自動インストールしません
-- Diffusers の実推論と本格的な LoRA 学習は、独立 Worker または外部ツールが必要です
+- Diffusers の実推論は独立 Worker 環境で行います。本体 .venv へ torch は入れません
+- 本格的な LoRA 学習は、独立 Worker または外部ツールが必要です
 - クラウドの具体サービス Adapter は未接続です
 - 参照画像の属性は自動確定しません
 - Hunyuan3D / Stable Fast 3D は独立 Worker 環境が必要です。本体へ torch などは入れません
@@ -43,8 +44,8 @@ Checkpoint / VAE / LLM はファイルパスで指定し、選択内容を保存
 | OS | Windows / Linux / macOS を想定。開発確認は Windows |
 | Python | 3.11 |
 | GPU | Mock UI の確認だけなら不要 |
-| 実画像生成 | ユーザー所有の Forge、ComfyUI、または Diffusers Worker |
-| 実プロンプト強化 | llama.cpp 互換サーバとユーザー指定の GGUF |
+| 実画像生成 | ローカル Diffusers Worker、またはユーザー所有の Forge / ComfyUI |
+| 実プロンプト強化 | ローカル llama-server とユーザー指定の GGUF。既存サーバがあればそちらを使います |
 
 低 VRAM 時は `eject_after_use` により、LLM → 画像 → 3D を同時常駐させません。Eject に失敗した場合は次のモデルを載せず、停止します。サーバ未起動や Forge 生成失敗など、モデルが実際に載っていない場合は停止しません。本当にロード済みで解放を確認できない場合は停止します。キャンセルは Worker 停止後に GPU ロックを返し、止まっていないときは `cancelled` と申告しません。二重キャンセルでも後始末は最後まで行い、完了済みジョブの状態は上書きしません。
 未確認の CPU / RAM / 実モデル要件は断定しません。
@@ -59,7 +60,7 @@ Python 3.11 を用意します。Windows の `start.bat` は `.venv` が無け�
 py -3.11 -m pip install -r requirements.txt
 ```
 
-本体環境へ torch や学習用ライブラリは入れないでください。
+本体環境へ torch や学習用ライブラリは入れないでください。ローカル推論エンジンは設定画面から同意後に `runtime/engines` へ導入します。
 
 ## 起動
 
@@ -74,9 +75,11 @@ py -3.11 -m modelforge serve
 
 - 既定の待ち受けは `127.0.0.1` のローカル専用です
 - `--host 0.0.0.0` などループバック以外では `MODELFORGE_API_TOKEN` が必要です
+- 外部 bind 時は、このマシンの LAN IP やホスト名からの Host を許可します。`evil.example` のような別名 Host は拒否します
+- 追加で許可する Host は `MODELFORGE_ALLOWED_HOSTS` にカンマ区切りで書けます
 - トークン設定時は `/api/` と `/docs` に認証が必要です
 
-初回起動時は環境設定画面が開き、`HF_TOKEN` などを GUI から保存できます。続けてモデルダウンロード画面が開きます。ライセンス確認後に取得するか、あとで設定画面から取得できます。同意なしの自動ダウンロードはしません。Stable Fast 3D など gated モデルは、`HF_TOKEN` を設定したうえで、同じ Hugging Face アカウントでモデルページの利用条件へ同意する必要があります。トークンがあるだけではアクセス権は付きません。秘密値は画面へ再表示しません。環境変数の保存は画面の CSRF か API トークンが必要です。`MODELFORGE_API_TOKEN` は保存後すぐに認証へ反映し、消去には現在のトークンが必要です。URL に埋め込んだ資格情報は応答で伏せます。
+初回起動時は環境設定画面が開き、`HF_TOKEN` などを GUI から保存できます。続けてモデルダウンロード画面が開きます。ライセンス確認後に取得するか、あとで設定画面から取得できます。同意なしの自動ダウンロードはしません。Stable Fast 3D など gated モデルは、`HF_TOKEN` を設定したうえで、同じ Hugging Face アカウントでモデルページの利用条件へ同意する必要があります。トークンがあるだけではアクセス権は付きません。秘密値は画面へ再表示しません。環境変数の保存は画面の CSRF か API トークンが必要です。`MODELFORGE_API_TOKEN` は保存後すぐに認証へ反映し、消去には現在のトークンが必要です。URL に埋め込んだ資格情報は応答で伏せます。画面が伏せた URL を再保存しても、既存の資格情報は残します。不正なポートの URL は保存しません。
 
 モデル取得 CLI:
 
@@ -89,6 +92,7 @@ py -3.11 -m modelforge info hunyuan3d-2mv
 
 - 画像生成はジョブとして開始し、実行中にキャンセルできます
 - Checkpoint / VAE / LLM は一覧選択かパス入力で指定し、次回起動時に復元します
+- 設定画面でローカル推論エンジンを導入すると、Forge や外部 llama.cpp が無くても Diffusers 画像生成と GGUF の LLM 推論ができます
 - 複数視点は承認後に、同じセッションで次方向を生成します
 - 3D 入力には承認済み画像だけを使います
 - Blender が無い環境では、正常な `.blend` も再取り込みと Export 検証を常時拒否します

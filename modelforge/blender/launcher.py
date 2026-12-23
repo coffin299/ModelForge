@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from modelforge.errors import BlenderError
+from modelforge.procutil import register_owned_process
 
 
 def run_blender_script(
@@ -34,6 +35,8 @@ def run_blender_script(
     try:
         if gui:
             process = subprocess.Popen(command)
+            # GUI 起動の子も、後から waitpid で横取りされないよう登録する。
+            register_owned_process(process)
             return {
                 "started": True,
                 "pid": process.pid,
