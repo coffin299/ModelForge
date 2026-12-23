@@ -21,6 +21,7 @@
 - 複数視点の「承認して次方向を生成」と、LoRA 管理の学習キャンセル
 - 実測できる環境向けの `required_free_mb` 下限
 - 画像 Checkpoint / VAE と LLM GGUF のパス指定と選択保存
+- README の構成と起動手順の整理
 
 ### Fixed
 

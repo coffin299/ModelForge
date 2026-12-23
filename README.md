@@ -7,106 +7,116 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 
-ModelForge は、AI モデル本体を Git に置かず、ユーザーが所有する生成モデル・LoRA・LLM を統合管理するオーケストレーションシステムです。
+ローカルの画像生成、プロンプト用 LLM、キャラクター管理、LoRA、3D、Blender をつなぐオーケストレーションアプリです。  
+モデル本体は Git に置かず、手元の Checkpoint / LoRA / GGUF をパスで指定して使います。
 
-Stable Diffusion 自体の再実装ではありません。画像生成エンジン、プロンプト用 LLM、Character System、LoRA 学習は分離しています。
+画像生成エンジン、LLM、Character System、LoRA 学習は分離しています。Forge、ComfyUI、llama.cpp、Blender は、起動済みまたはインストール済みの環境へ接続します。
 
-## 主な機能
+## できること
 
-実装済み:
+| 領域 | 内容 |
+| --- | --- |
+| モデル管理 | レジストリ、ライセンス確認付きダウンロード、ディレクトリ走査 |
+| 画像生成 | mock / Forge / ComfyUI / Diffusers Worker / Cloud 土台 |
+| プロンプト | Character Sheet Planner、Prompt Enhancement、Prompt Composer |
+| キャラクター | Identity Lock、Profile、Reference Set、複数視点の順次生成と承認 |
+| LoRA | 登録、Stack、Weight、互換性警告、データセット作成、mock / 外部 Worker 学習 |
+| 3D / Blender | Hunyuan3D-2mv、Stable Fast 3D、GLB プレビュー、FBX Export、再取り込み |
+| 実行環境 | GPU 状態確認、低 VRAM 向けの順次ロードと使用後 eject |
 
-- モデルレジストリとライセンス確認付きダウンロード
-- 画像生成 Provider（mock / Forge / ComfyUI / Diffusers Worker / Cloud 土台）
-- Checkpoint やモデルディレクトリのスキャン
-- Qwen 系ローカル LLM 向け llama.cpp OpenAI 互換接続
-- Character Sheet Planner 用の固定 System Prompt、Prompt Enhancement、Prompt Composer
-- Identity Lock、Character Profile、Reference Set
-- LoRA 登録、Stack、Weight、互換性警告
-- 学習データセット作成と mock / 外部 Worker による LoRA 学習ジョブ
-- 複数アングルの順次生成と承認
-- GPU 状態確認と実行モード
-- 低 VRAM 向けの順次ロードと使用後 eject。Eject 失敗時は次モデルを載せない
-- 画像生成 UI と REST API
-- 初回起動時または手動のモデルダウンロード画面
-- 3D 生成 Provider（mock / Hunyuan3D-2mv / Stable Fast 3D）
-- Reference Set からの方向別入力処理
-- GLB プレビュー、FBX Export、Blender 起動と再取り込み
+Checkpoint / VAE / LLM はファイルパスで指定し、選択内容を保存します。LLM の実ロードは、起動済みの llama.cpp が担当します。
 
-制限:
+## 制限
 
-- Forge / ComfyUI はユーザーが別途起動した URL に接続します。自動インストールしません
-- Diffusers 実推論と本格 LoRA 学習は独立 Worker / 外部ツールが必要です
+- Forge / ComfyUI は自動インストールしません
+- Diffusers の実推論と本格的な LoRA 学習は、独立 Worker または外部ツールが必要です
 - クラウドの具体サービス Adapter は未接続です
-- 参照画像の自動属性解析は未接続で、属性を勝手に確定しません
-- Hunyuan3D / Stable Fast 3D は独立 Worker 環境が必要です。本体環境へ torch 等を入れません
-- Blender はユーザー所有の実行ファイルを使います。自動インストールしません
+- 参照画像の属性は自動確定しません
+- Hunyuan3D / Stable Fast 3D は独立 Worker 環境が必要です。本体へ torch などは入れません
+- Blender はユーザー所有の実行ファイルを使います
 - VRM 出力と Rigging は将来拡張です
 
 ## 動作環境
 
-- OS: Windows / Linux / macOS を想定。開発確認は Windows
-- Python: 3.11 が必要
-- 画像生成 UI の Mock 動作に GPU は不要
-- 低 VRAM 時は `eject_after_use` により、LLM → 画像 → 3D を同時常駐させない
-- 実生成にはユーザー所有の Forge、ComfyUI、または Diffusers Worker が必要
-- プロンプトエンハンスの実運用には llama.cpp 互換サーバとユーザー指定の GGUF が必要
-- 画像モデルと LLM はファイルパスで指定し、選択内容を保存する。LLM の実ロードは起動済み llama.cpp が行う
+| 項目 | 内容 |
+| --- | --- |
+| OS | Windows / Linux / macOS を想定。開発確認は Windows |
+| Python | 3.11 |
+| GPU | Mock UI の確認だけなら不要 |
+| 実画像生成 | ユーザー所有の Forge、ComfyUI、または Diffusers Worker |
+| 実プロンプト強化 | llama.cpp 互換サーバとユーザー指定の GGUF |
 
+低 VRAM 時は `eject_after_use` により、LLM → 画像 → 3D を同時常駐させません。Eject に失敗した場合は次のモデルを載せず、停止します。  
 未確認の CPU / RAM / 実モデル要件は断定しません。
 
-## インストール
+## セットアップ
+
+Python 3.11 を用意し、依存パッケージを入れます。
 
 ```bat
 py -3.11 -m pip install -r requirements.txt
 ```
 
-仮想環境を使う場合は各自で作成してください。`.venv/` は Git 管理しません。
-
-本体環境へ torch や学習用ライブラリを入れないでください。
+仮想環境を使う場合は各自で作成してください。`.venv/` は Git 管理しません。  
+本体環境へ torch や学習用ライブラリは入れないでください。
 
 ## 起動
 
-Windows では `start.bat` を実行できます。中身は英語です。Python 3.11 だけを使います。`.venv\Scripts\python.exe` があればそれが 3.11 のときだけ起動します。なければインストール済みの Python 3.11 を探し、依存パッケージが入っている interpreter を優先します。仮想環境は自動作成しません。
+Windows では `start.bat` を使えます。中身は英語です。Python 3.11 だけを探し、`.venv` も 3.11 のときだけ使います。仮想環境は自動作成しません。依存パッケージが入っている 3.11 を優先します。
 
 ```bat
 start.bat
 py -3.11 -m modelforge serve
 ```
 
-ブラウザで `http://127.0.0.1:8765` を開きます。初期 Provider は `mock` です。
+ブラウザで [http://127.0.0.1:8765](http://127.0.0.1:8765) を開きます。初期 Provider は `mock` です。
 
-既定の `127.0.0.1` 待ち受けはローカル専用です。トークン未設定のまま外部へ公開しません。`--host 0.0.0.0` のようにループバック以外で待ち受ける場合は、環境変数 `MODELFORGE_API_TOKEN` が必要です。トークンを設定すると `/api/` と `/docs` は認証必須になります。
-
-画像生成 UI は `/api/image/jobs` でジョブを開始し、生成中にキャンセルできます。Checkpoint / VAE / LLM はファイルパスで指定し、選択内容を保存します。複数視点は承認後に同じセッションで次方向を生成します。学習は LoRA 管理から Mock 開始とキャンセルができます。実測できる環境では空き VRAM が `required_free_mb` 未満だと開始しません。
+- 既定の待ち受けは `127.0.0.1` のローカル専用です
+- `--host 0.0.0.0` などループバック以外では `MODELFORGE_API_TOKEN` が必要です
+- トークン設定時は `/api/` と `/docs` に認証が必要です
 
 初回起動時はモデルダウンロード画面が開きます。ライセンス確認後に取得するか、あとで設定画面から取得できます。同意なしの自動ダウンロードはしません。
 
-モデル取得 CLI は従来どおり使えます。
+モデル取得 CLI:
 
 ```bat
 py -3.11 -m modelforge list
 py -3.11 -m modelforge info hunyuan3d-2mv
 ```
 
-## モデルと生成物の配置
+## 使い方の要点
+
+- 画像生成はジョブとして開始し、実行中にキャンセルできます
+- Checkpoint / VAE / LLM は一覧選択かパス入力で指定し、次回起動時に復元します
+- 複数視点は承認後に、同じセッションで次方向を生成します
+- 3D 入力には承認済み画像だけを使います
+- LoRA 管理から Mock 学習の開始とキャンセルができます
+- 実測できる環境では、空き VRAM が `required_free_mb` 未満だと開始しません
+
+画面項目の日英説明は [docs/UI_GUIDE.md](docs/UI_GUIDE.md) にあります。
+
+## 保存先
 
 モデル本体、LoRA、生成画像、学習データは GitHub に含まれません。
 
-- Checkpoint: `./models`
-- LoRA: `./loras`
-- LLM: `./llm`
-- 生成画像: `./generated`
-- キャラクター: `./data/characters`
+| 種類 | 既定パス |
+| --- | --- |
+| Checkpoint | `./models` |
+| LoRA | `./loras` |
+| LLM | `./llm` |
+| 生成画像 | `./generated` |
+| キャラクター | `./data/characters` |
 
-保存先は `configs/default.yaml` と環境変数で変更できます。
+保存先は `configs/default.yaml` と環境変数で変更できます。選択中のモデルパスは `runtime/ui_prefs.json` に保存します。
 
-仮登録 3D モデルの詳細は [docs/models/README.md](docs/models/README.md) を参照してください。
+## ドキュメント
 
-画像生成の設計は [docs/IMAGE_GENERATION_DESIGN.md](docs/IMAGE_GENERATION_DESIGN.md) を参照してください。
-
-3D 生成と Blender 連携は [docs/THREED_GENERATION_DESIGN.md](docs/THREED_GENERATION_DESIGN.md) を参照してください。
-
-UI 各項目の日本語 / 英語説明は [docs/UI_GUIDE.md](docs/UI_GUIDE.md) を参照してください。
+- [モデル取得ガイド](docs/models/README.md)
+- [画像生成の設計](docs/IMAGE_GENERATION_DESIGN.md)
+- [3D 生成と Blender 連携](docs/THREED_GENERATION_DESIGN.md)
+- [UI ガイド](docs/UI_GUIDE.md)
+- [変更履歴](CHANGELOG.md)
+- [開発手順](CONTRIBUTING.md)
 
 ## ディレクトリ構成
 
@@ -127,12 +137,10 @@ py -3.11 -m unittest discover -s tests -v
 py -3.11 scripts/check_repo_safety.py
 ```
 
-`check_repo_safety.py` は追跡中の秘密ファイル、実トークン、モデル本体、大きすぎるバイナリを検出します。識別子の `hf_` は対象にしません。
-
+`check_repo_safety.py` は、追跡中の秘密ファイル、実トークン、モデル本体、大きすぎるバイナリを検出します。識別子の `hf_` は対象にしません。  
 CI では実 Checkpoint、実 LoRA、実 LLM を使いません。
 
 ## ライセンス
 
-ModelForge 本体は [Apache License 2.0](LICENSE) です。
-
+ModelForge 本体は [Apache License 2.0](LICENSE) です。  
 外部モデル、LoRA、LLM のライセンスは本体ライセンスと別です。
