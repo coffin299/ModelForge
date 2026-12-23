@@ -11,9 +11,14 @@ from urllib.parse import urlparse
 import requests
 
 from modelforge.config import load_config
-from modelforge.engines.llama_runtime import get_llama_runtime
+from modelforge.engines.llama_runtime import (
+    get_llama_runtime,
+    is_models_response,
+    llm_auth_headers,
+)
 from modelforge.errors import ProviderError
 from modelforge.prompt.providers.base import PromptEnhancementProvider
+from modelforge.urlmask import mask_url_credentials, redact_text
 
 
 class LlamaCppPromptProvider(PromptEnhancementProvider):
@@ -39,11 +44,7 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
         self._managed = False
 
     def _headers(self) -> dict[str, str]:
-        headers = {"Content-Type": "application/json"}
-        api_key = os.environ.get("MODELFORGE_LLM_API_KEY", "").strip()
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-        return headers
+        return {"Content-Type": "application/json", **llm_auth_headers()}
 
     def inspect_model_file(self) -> dict[str, Any]:
         """指定パスの GGUF 有無だけ確認する。MTP 対応は未検証なら unknown。"""
@@ -69,7 +70,8 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
                 headers=self._headers(),
                 timeout=min(self.timeout_seconds, 3),
             )
-            server_running = response.status_code < 500
+            # 404 など別サービスの応答は、LLM サーバとみなさない。
+            server_running = is_models_response(response)
         except requests.RequestException:
             server_running = False
         config = load_config()
@@ -93,17 +95,26 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
         runtime = get_llama_runtime()
         app_config = load_config()
         preferred = self.base_url
+        # この時点より後の停止要求があれば、起動を中止させる。
+        ticket = runtime.start_ticket()
+        reachable = await asyncio.to_thread(runtime.server_reachable, preferred)
         # 管理中サーバ、未起動、モデル差し替えを ensure_started 側で扱う。
-        if runtime.is_running() or not runtime.server_reachable(preferred):
-            started = await asyncio.to_thread(
-                runtime.ensure_started,
-                app_config,
-                self.model_path,
-                preferred,
-            )
+        if runtime.has_managed_process() or not reachable:
+            try:
+                started = await asyncio.to_thread(
+                    runtime.ensure_started,
+                    app_config,
+                    self.model_path,
+                    preferred,
+                    ticket,
+                )
+            except asyncio.CancelledError:
+                # スレッドは止まらないので、起動待ちへ中止を伝える。
+                runtime.request_stop()
+                raise
             self.base_url = started
             # 自分が起動したときだけ、eject でプロセスを止める。
-            self._managed = runtime.is_running()
+            self._managed = runtime.is_running() and runtime.base_url == started
         else:
             # 先に動いている外部サーバは止めない。
             self._managed = False
@@ -118,8 +129,30 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
         """llama.cpp 側へ unload を依頼する。ユーザーのサーバプロセスは止めない。"""
         # まずローカルのロード状態を落とす。
         self.loaded = False
+        runtime = get_llama_runtime()
+        # 管理サーバは全インスタンス共有。起動した本人でなくても停止を再試行する。
+        had_managed = runtime.has_managed_process() or self._managed
+        stopped = await asyncio.to_thread(runtime.stop)
+        if not stopped:
+            # 記録は消さない。次の eject で同じプロセスの停止をやり直す。
+            return {
+                "provider_id": self.provider_id,
+                "loaded": False,
+                "ejected": False,
+                "unload_kind": "managed_process",
+                "warning": "llama-server を停止できず、VRAM に残っている可能性があります。",
+            }
+        if had_managed and (self._managed or not self._was_loaded):
+            self._managed = False
+            self._was_loaded = False
+            return {
+                "provider_id": self.provider_id,
+                "loaded": False,
+                "ejected": True,
+                "unload_kind": "managed_process",
+            }
         # 一度も載せていなければ、VRAM 減少確認の対象にしない。
-        if not getattr(self, "_was_loaded", False):
+        if not self._was_loaded:
             return {
                 "provider_id": self.provider_id,
                 "loaded": False,
@@ -127,17 +160,6 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
                 "not_loaded": True,
                 "unload_kind": "not_loaded",
                 "detail": "llama.cpp は未ロードのため常駐なしとして扱います。",
-            }
-        # 自分が起動したサーバはプロセスごと止め、VRAM を返す。
-        if self._managed:
-            stopped = get_llama_runtime().stop()
-            self._managed = False
-            self._was_loaded = False
-            return {
-                "provider_id": self.provider_id,
-                "loaded": False,
-                "ejected": bool(stopped),
-                "unload_kind": "managed_process",
             }
         warnings: list[str] = []
         # サーバが落ちているなら、こちらが保持している VRAM は無い。
@@ -152,16 +174,7 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
         except requests.RequestException:
             reachable = False
         if not reachable:
-            # 一度も載せていないなら常駐なし。載せていれば解放を確認できない。
-            if not getattr(self, "_was_loaded", False):
-                return {
-                    "provider_id": self.provider_id,
-                    "loaded": False,
-                    "ejected": True,
-                    "not_loaded": True,
-                    "unload_kind": "not_loaded",
-                    "detail": "llama.cpp は未ロードのため常駐なしとして扱います。",
-                }
+            # 載せた外部サーバに届かなければ、解放を確認できない。
             return {
                 "provider_id": self.provider_id,
                 "loaded": False,
@@ -200,11 +213,11 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
                         "provider_id": self.provider_id,
                         "loaded": False,
                         "ejected": True,
-                        "endpoint": url,
+                        "endpoint": mask_url_credentials(url),
                     }
-                warnings.append(f"{url} -> HTTP {response.status_code}")
+                warnings.append(redact_text(f"{url} -> HTTP {response.status_code}"))
             except requests.RequestException as exc:
-                warnings.append(f"{url} -> {exc}")
+                warnings.append(redact_text(f"{url} -> {exc}"))
         # unload API が無い場合、モデルはサーバ側に残る。成功したふりはしない。
         return {
             "provider_id": self.provider_id,

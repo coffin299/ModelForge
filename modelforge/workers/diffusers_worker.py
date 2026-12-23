@@ -7,6 +7,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
+# 単体推論で受け付ける上限。VRAM 枯渇や暴走を防ぐ。
+_MAX_SIDE = 2048
+_MAX_STEPS = 150
+_MAX_CFG = 30
+_MAX_LORAS = 8
+
 
 def main(argv: list[str] | None = None) -> int:
     """status または generate を処理する。"""
@@ -49,6 +55,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def generate_image(payload: dict[str, Any]) -> dict[str, Any]:
     """単一ファイル Checkpoint から画像を 1 枚書く。"""
+    settings = validate_generation_settings(payload)
     checkpoint = Path(str(payload.get("checkpoint") or ""))
     # 実ファイルが無い Checkpoint では生成しない。
     if not checkpoint.is_file():
@@ -80,25 +87,17 @@ def generate_image(payload: dict[str, Any]) -> dict[str, Any]:
         if not vae_file.is_file():
             raise RuntimeError("指定された VAE ファイルがありません。")
         pipe.vae = AutoencoderKL.from_single_file(str(vae_file), torch_dtype=dtype)
-    for item in payload.get("lora_stack") or []:
-        lora_path = Path(str(item.get("path") or item.get("file_path") or ""))
-        if not lora_path.is_file():
-            raise RuntimeError(f"LoRA ファイルがありません: {lora_path}")
-        pipe.load_lora_weights(str(lora_path.parent), weight_name=lora_path.name)
-        weight = float(item.get("weight") or 1.0)
-        # 適用できた重みだけを後段へ残す。
-        if hasattr(pipe, "fuse_lora"):
-            pipe.fuse_lora(lora_scale=weight)
+    apply_loras(pipe, settings["loras"])
     pipe = pipe.to(device)
-    seed = int(payload.get("seed") or 1)
+    seed = settings["seed"]
     generator = torch.Generator(device=device).manual_seed(seed)
     image = pipe(
         prompt=str(payload.get("positive_prompt") or ""),
         negative_prompt=str(payload.get("negative_prompt") or ""),
-        width=int(payload.get("width") or 512),
-        height=int(payload.get("height") or 512),
-        num_inference_steps=int(payload.get("steps") or 20),
-        guidance_scale=float(payload.get("cfg") or 7),
+        width=settings["width"],
+        height=settings["height"],
+        num_inference_steps=settings["steps"],
+        guidance_scale=settings["cfg"],
         generator=generator,
     ).images[0]
     image.save(output_path)
@@ -110,6 +109,69 @@ def generate_image(payload: dict[str, Any]) -> dict[str, Any]:
         "seed": seed,
         "provider_id": "diffusers",
     }
+
+
+def validate_generation_settings(payload: dict[str, Any]) -> dict[str, Any]:
+    """範囲外の指定は丸めずに失敗させる。0 は指定値として扱う。"""
+    width = int(_number(payload, "width", 512))
+    height = int(_number(payload, "height", 512))
+    for name, value in (("width", width), ("height", height)):
+        # VAE の都合で 8 の倍数だけを受ける。
+        if not 64 <= value <= _MAX_SIDE or value % 8:
+            raise RuntimeError(f"{name} は 64〜{_MAX_SIDE} の 8 の倍数にしてください。")
+    steps = int(_number(payload, "steps", 20))
+    if not 1 <= steps <= _MAX_STEPS:
+        raise RuntimeError(f"steps は 1〜{_MAX_STEPS} にしてください。")
+    cfg = float(_number(payload, "cfg", 7))
+    if not 0 <= cfg <= _MAX_CFG:
+        raise RuntimeError(f"cfg は 0〜{_MAX_CFG} にしてください。")
+    loras = list(payload.get("lora_stack") or [])
+    if len(loras) > _MAX_LORAS:
+        raise RuntimeError(f"LoRA は {_MAX_LORAS} 個までです。")
+    return {
+        "width": width,
+        "height": height,
+        "steps": steps,
+        "cfg": cfg,
+        "seed": int(_number(payload, "seed", 1)),
+        "loras": loras,
+    }
+
+
+def apply_loras(pipe: Any, loras: list[dict[str, Any]]) -> None:
+    """LoRA ごとの重みで適用する。適用できないものは黙って飛ばさない。"""
+    if not loras:
+        return
+    if not hasattr(pipe, "set_adapters"):
+        raise RuntimeError("この Diffusers 環境は LoRA の重み指定に対応していません。")
+    names: list[str] = []
+    weights: list[float] = []
+    for index, item in enumerate(loras):
+        lora_path = Path(str(item.get("path") or item.get("file_path") or ""))
+        if not lora_path.is_file():
+            raise RuntimeError(f"LoRA ファイルがありません: {lora_path}")
+        name = f"lora_{index}"
+        pipe.load_lora_weights(
+            str(lora_path.parent),
+            weight_name=lora_path.name,
+            adapter_name=name,
+        )
+        names.append(name)
+        weight = item.get("weight")
+        weights.append(1.0 if weight is None else float(weight))
+    loaded = pipe.get_list_adapters()
+    present = {name for group in loaded.values() for name in group}
+    missing = [name for name in names if name not in present]
+    # 重みが 1 つも当たらなかった LoRA を成功扱いにしない。
+    if missing:
+        raise RuntimeError("Checkpoint に適用できない LoRA があります。")
+    pipe.set_adapters(names, adapter_weights=weights)
+
+
+def _number(payload: dict[str, Any], key: str, default: float) -> float:
+    """未指定だけ既定値にする。"""
+    value = payload.get(key)
+    return default if value is None or value == "" else float(value)
 
 
 def _load_pipeline(

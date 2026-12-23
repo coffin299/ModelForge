@@ -4,15 +4,28 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from typing import Callable
+from urllib.parse import urljoin
 
 import requests
 from tqdm import tqdm
 
 from modelforge.download.progress import ProgressCallback, emit_progress, ratio
 from modelforge.errors import DownloadError
+from modelforge.urlmask import redact_text
 
 # 進捗表示と再開判定に使う読み込み単位。
 _CHUNK_SIZE = 1024 * 256
+# 検証付き取得で追うリダイレクトの上限。
+_MAX_REDIRECTS = 5
+_REDIRECT_CODES = {301, 302, 303, 307, 308}
+
+# URL を検査して、拒否する場合は DownloadError を投げる関数。
+UrlValidator = Callable[[str], str]
+
+
+class RejectedDownload(DownloadError):
+    """取得元やサイズが条件外。再試行しても結果は変わらない。"""
 
 
 def download_http(
@@ -24,6 +37,8 @@ def download_http(
     partial_suffix: str,
     headers: dict[str, str] | None = None,
     on_progress: ProgressCallback | None = None,
+    validate_url: UrlValidator | None = None,
+    max_bytes: int | None = None,
 ) -> Path:
     """URL から destination へストリーミング保存する。"""
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -40,14 +55,22 @@ def download_http(
                 timeout_seconds=timeout_seconds,
                 headers=headers or {},
                 on_progress=on_progress,
+                validate_url=validate_url,
+                max_bytes=max_bytes,
             )
             return destination
+        except RejectedDownload:
+            # 条件外の取得物は残さず、再試行もしない。
+            partial_path.unlink(missing_ok=True)
+            raise
         except (OSError, requests.RequestException, DownloadError) as exc:
             last_error = exc
             # 最終試行でなければ少し待って再開する。
             if attempt < retries:
                 time.sleep(min(2 ** attempt, 8))
-    raise DownloadError(f"HTTP ダウンロードに失敗しました: {url}") from last_error
+    raise DownloadError(
+        f"HTTP ダウンロードに失敗しました: {redact_text(url)}"
+    ) from last_error
 
 
 def _download_once(
@@ -58,6 +81,8 @@ def _download_once(
     timeout_seconds: int,
     headers: dict[str, str],
     on_progress: ProgressCallback | None = None,
+    validate_url: UrlValidator | None = None,
+    max_bytes: int | None = None,
 ) -> None:
     """1 回分の取得。途中ファイルがあれば Range で再開する。"""
     request_headers = dict(headers)
@@ -66,12 +91,7 @@ def _download_once(
     if existing > 0:
         request_headers["Range"] = f"bytes={existing}-"
 
-    with requests.get(
-        url,
-        stream=True,
-        timeout=timeout_seconds,
-        headers=request_headers,
-    ) as response:
+    with _open_stream(url, request_headers, timeout_seconds, validate_url) as response:
         # 認証失敗などは本文を待たずに失敗させる。
         if response.status_code in {401, 403}:
             raise DownloadError(f"認証または権限エラーです: HTTP {response.status_code}")
@@ -87,6 +107,7 @@ def _download_once(
             raise DownloadError(f"ダウンロードに失敗しました: HTTP {response.status_code}")
 
         total = _content_total(response, existing)
+        _check_size(total or existing, max_bytes)
         mode = "ab" if existing > 0 else "wb"
         downloaded = existing
         # 開始時点の再開位置も UI へ渡す。
@@ -109,6 +130,8 @@ def _download_once(
                     # 空チャンクは keep-alive の可能性があるので飛ばす。
                     if not chunk:
                         continue
+                    # 宣言サイズが無い応答でも、上限を超えたら打ち切る。
+                    _check_size(downloaded + len(chunk), max_bytes)
                     handle.write(chunk)
                     progress.update(len(chunk))
                     downloaded += len(chunk)
@@ -123,6 +146,42 @@ def _download_once(
 
     # 完了した一時ファイルを本番名へ置き換える。
     partial_path.replace(destination)
+
+
+def _open_stream(
+    url: str,
+    headers: dict[str, str],
+    timeout_seconds: int,
+    validate_url: UrlValidator | None,
+) -> requests.Response:
+    """検査指定があれば、リダイレクト先も 1 段ずつ確認して開く。"""
+    if validate_url is None:
+        return requests.get(url, stream=True, timeout=timeout_seconds, headers=headers)
+    current = url
+    for _ in range(_MAX_REDIRECTS + 1):
+        try:
+            validate_url(current)
+        except DownloadError as exc:
+            raise RejectedDownload(str(exc)) from exc
+        response = requests.get(
+            current,
+            stream=True,
+            timeout=timeout_seconds,
+            headers=headers,
+            allow_redirects=False,
+        )
+        if response.status_code not in _REDIRECT_CODES:
+            return response
+        location = response.headers.get("Location", "")
+        response.close()
+        current = urljoin(current, location)
+    raise RejectedDownload("リダイレクトが多すぎます。")
+
+
+def _check_size(size: int, max_bytes: int | None) -> None:
+    """上限を超える取得は中止する。"""
+    if max_bytes is not None and size > max_bytes:
+        raise RejectedDownload(f"ダウンロードが上限 {max_bytes} バイトを超えます。")
 
 
 def _content_total(response: requests.Response, existing: int) -> int | None:

@@ -18,9 +18,16 @@ _TRACKED_PROCESSES: list[subprocess.Popen[Any]] = []
 # 付け替え孤児として記録した PID と開始時刻。
 _ADOPTED_STARTS: dict[int, str] = {}
 _STATE_LOCK = threading.Lock()
+# subreaper の有効化と解除を直列化する（_STATE_LOCK より先に取る）。
+_SUBREAPER_LOCK = threading.Lock()
+# 直近の起動からこの秒数は subreaper を外さない。
+_SUBREAPER_QUIET_SECONDS = 2.0
+_LAST_SPAWN_AT = 0.0
 _SUBREAPER_ON = False
 _REAPER_STARTED = False
+# 有効化前から居た直下の子。初回だけ記録する。
 _INITIAL_CHILDREN: set[int] = set()
+_INITIAL_CAPTURED = False
 
 
 def process_group_kwargs() -> dict[str, Any]:
@@ -28,6 +35,8 @@ def process_group_kwargs() -> dict[str, Any]:
     # Windows は新しいプロセスグループにする。
     if os.name == "nt":
         return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    # Popen より前に subreaper を有効化し、起動直後の二重 fork も引き取る。
+    _enable_child_subreaper()
     # POSIX はセッションを分け、killpg できるようにする。
     return {"start_new_session": True}
 
@@ -53,8 +62,10 @@ def attach_process_group(process: subprocess.Popen[str]) -> subprocess.Popen[str
     process._mf_seen_pids = set()  # type: ignore[attr-defined]
     # PID 再利用で別プロセスを殺さないよう、開始時刻も残す。
     process._mf_seen_starts = {}  # type: ignore[attr-defined]
-    # 追跡開始時点を、後から付け替わった子孫の下限にする。
-    process._mf_attach_start = _posix_starttime(os.getpid()) or "0"  # type: ignore[attr-defined]
+    # Worker 本体の開始時刻を、付け替え子孫の下限にする（回収前なので必ず読める）。
+    process._mf_attach_start = _posix_starttime(int(process.pid)) or "0"  # type: ignore[attr-defined]
+    # 木全体の停止を確認した時刻。None の間は追跡窓を開けたままにする。
+    process._mf_closed_tick = None  # type: ignore[attr-defined]
     register_owned_process(process)
     with _STATE_LOCK:
         _TRACKED_PROCESSES.append(process)
@@ -184,6 +195,19 @@ def process_group_stopped(process: subprocess.Popen[str] | None) -> bool:
     """親と保存済みグループの子が実際に終了しているかを返す。"""
     if process is None:
         return False
+    # 走査中に付け替わった孫を取りこぼさないよう、停止は 2 回連続で確認する。
+    for _ in range(2):
+        # 1 回でも生存が見えれば、追跡窓を開き直して未停止にする。
+        if not _scan_group_stopped(process):
+            _reopen_trace_window(process)
+            return False
+    # 木全体が停止した時刻を記録し、後から生まれた孤児と区別する。
+    _close_trace_window(process)
+    return True
+
+
+def _scan_group_stopped(process: subprocess.Popen[str]) -> bool:
+    """現在の /proc から 1 回だけ停止状態を調べる。"""
     # 引き取ったゾンビを先に回収し、生存判定を実態へ合わせる。
     _reap_adopted_zombies(process)
     # 親が生きている間にも子孫 PID を記録し、後から抜けた子を追えるようにする。
@@ -364,17 +388,13 @@ def _start_descendant_watcher(process: subprocess.Popen[str]) -> None:
     def _watch() -> None:
         # 親と記録済み子孫が残る間は PID を更新する。
         idle_rounds = 0
-        while idle_rounds < 80:
-            _reap_adopted_zombies(process)
-            _remember_descendants(process)
-            parent_alive = process.poll() is None
-            children_alive = bool(_alive_remembered_pids(process))
-            adopted_alive = bool(_adopted_worker_pids(process))
-            cgroup_alive = bool(_cgroup_alive_pids(process))
-            if parent_alive or children_alive or adopted_alive or cgroup_alive:
-                idle_rounds = 0
-            else:
+        # 停止は内部で 2 回確認済みなので、数回続けば監視を終える。
+        while idle_rounds < 5:
+            # 停止判定は PID の記録とゾンビ回収も兼ねる。
+            if process_group_stopped(process):
                 idle_rounds += 1
+            else:
+                idle_rounds = 0
             time.sleep(0.01)
         # 監視終了後も、この Worker の追跡集合からは外さない。停止判定が後から来る。
 
@@ -457,34 +477,41 @@ def _posix_children_of(parents: set[int]) -> list[int]:
 def _enable_child_subreaper() -> None:
     """Linux で孤児プロセスの付け替え先を自分にする。"""
     global _SUBREAPER_ON, _REAPER_STARTED, _INITIAL_CHILDREN
+    global _INITIAL_CAPTURED, _LAST_SPAWN_AT
     if os.name == "nt" or not hasattr(os, "getpid"):
         return
-    try:
-        import ctypes
+    # 解除側と交互に走ると、孤児が init へ逃げるので直列化する。
+    with _SUBREAPER_LOCK:
+        # 起動予定を記録し、直後の解除を抑える。
+        _LAST_SPAWN_AT = time.monotonic()
+        try:
+            import ctypes
 
-        libc = ctypes.CDLL("libc.so.6", use_errno=True)
-        # 有効化前の直下プロセスは、後から来た孤児と混ぜない。
-        if not _INITIAL_CHILDREN:
-            _INITIAL_CHILDREN = {pid for pid, parent in _proc_pid_parents() if parent == os.getpid()}
-        # PR_SET_CHILD_SUBREAPER = 36。失敗しても追跡不能時は stopped を断言しない。
-        libc.prctl(36, 1, 0, 0, 0)
-        _SUBREAPER_ON = True
-    except (AttributeError, OSError, ValueError):
-        return
-    # 引き取ったゾンビを放置しない回収役を一度だけ起こす。
-    if _SUBREAPER_ON and not _REAPER_STARTED:
-        _REAPER_STARTED = True
-        thread = threading.Thread(target=_reaper_loop, daemon=True)
-        thread.start()
+            libc = ctypes.CDLL("libc.so.6", use_errno=True)
+            # 有効化前の直下プロセスは、後から来た孤児と混ぜない。空でも撮り直さない。
+            if not _INITIAL_CAPTURED:
+                _INITIAL_CHILDREN = {
+                    pid for pid, parent in _proc_pid_parents() if parent == os.getpid()
+                }
+                _INITIAL_CAPTURED = True
+            # PR_SET_CHILD_SUBREAPER = 36。失敗しても追跡不能時は stopped を断言しない。
+            libc.prctl(36, 1, 0, 0, 0)
+            _SUBREAPER_ON = True
+        except (AttributeError, OSError, ValueError):
+            return
+        # 引き取ったゾンビを放置しない回収役を一度だけ起こす。
+        if not _REAPER_STARTED:
+            _REAPER_STARTED = True
+            thread = threading.Thread(target=_reaper_loop, daemon=True)
+            thread.start()
 
 
 def _reaper_loop() -> None:
     """追跡対象と無関係ゾンビを回収し続ける。"""
     while True:
         try:
-            with _STATE_LOCK:
-                tracked = list(_TRACKED_PROCESSES)
-            for process in tracked:
+            # 停止確認済みの木は走査せず、負荷で追跡が遅れないようにする。
+            for process in _open_tracked_processes():
                 _reap_adopted_zombies(process)
             _reap_unrelated_zombies()
             _maybe_disable_subreaper()
@@ -499,20 +526,61 @@ def _maybe_disable_subreaper() -> None:
     global _SUBREAPER_ON
     if os.name == "nt" or not _SUBREAPER_ON:
         return
+    with _SUBREAPER_LOCK:
+        # 起動準備中や起動直後は外さない。
+        if time.monotonic() - _LAST_SPAWN_AT < _SUBREAPER_QUIET_SECONDS:
+            return
+        # まだ停止を確認できていない追跡対象があれば外さない。
+        for process in _open_tracked_processes():
+            if not process_group_stopped(process):
+                return
+        try:
+            import ctypes
+
+            libc = ctypes.CDLL("libc.so.6", use_errno=True)
+            libc.prctl(36, 0, 0, 0, 0)
+            _SUBREAPER_ON = False
+        except (AttributeError, OSError, ValueError):
+            return
+
+
+def _open_tracked_processes() -> list[subprocess.Popen[str]]:
+    """停止をまだ確認していない追跡対象を返す。"""
     with _STATE_LOCK:
         tracked = list(_TRACKED_PROCESSES)
-    # まだ生きている追跡対象があれば外さない。
-    for process in tracked:
-        if process.poll() is None or _alive_remembered_pids(process) or _adopted_worker_pids(process):
-            return
-    try:
-        import ctypes
+    return [
+        process
+        for process in tracked
+        if getattr(process, "_mf_closed_tick", None) is None
+    ]
 
-        libc = ctypes.CDLL("libc.so.6", use_errno=True)
-        libc.prctl(36, 0, 0, 0, 0)
-        _SUBREAPER_ON = False
-    except (AttributeError, OSError, ValueError):
+
+def _close_trace_window(process: subprocess.Popen[str]) -> None:
+    """木全体の停止時刻を記録する。以後に生まれた孤児は数えない。"""
+    if os.name == "nt" or getattr(process, "_mf_closed_tick", None) is not None:
         return
+    ticks = _boot_ticks()
+    # 時刻が読めない環境では窓を閉じず、未停止側へ倒す。
+    if ticks is None:
+        return
+    # starttime の丸め分として 1 tick の余裕を持たせる。
+    process._mf_closed_tick = ticks + 1  # type: ignore[attr-defined]
+    # 直前にゾンビ化した子孫も回収してから閉じる。
+    _reap_adopted_zombies(process)
+
+
+def _reopen_trace_window(process: subprocess.Popen[str]) -> None:
+    """生存が見えたら、停止時刻の記録を取り消す。"""
+    if getattr(process, "_mf_closed_tick", None) is not None:
+        process._mf_closed_tick = None  # type: ignore[attr-defined]
+
+
+def _boot_ticks() -> int | None:
+    """/proc の starttime と同じ単位で、起動からの経過を返す。"""
+    try:
+        return int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK"))
+    except (AttributeError, OSError, ValueError):
+        return None
 
 
 def _protected_popen_pids() -> set[int]:
@@ -548,18 +616,24 @@ def _reap_adopted_zombies(process: subprocess.Popen[str] | None = None) -> None:
         pids.update(_cgroup_member_pids(process))
         # Popen 本体は communicate / poll に任せる。
         pids.discard(int(process.pid))
-    protected = _protected_popen_pids()
     self_pid = os.getpid()
-    for pid in list(pids):
-        if pid <= 0 or pid == self_pid or pid in protected:
+    zombies = [
+        pid
+        for pid in pids
+        # 自分が親になったゾンビだけが回収対象。
+        if pid > 0 and pid != self_pid
+        and _posix_state(pid) == "Z"
+        and _posix_ppid(pid) == self_pid
+    ]
+    # 重い Popen 走査は、ゾンビがあるときだけ行う。
+    if not zombies:
+        return
+    protected = _protected_popen_pids()
+    for pid in zombies:
+        if pid in protected:
             continue
         # 開始時刻が変わった PID は別人なので回収対象にしない。
         if process is not None and not _same_start(process, pid):
-            continue
-        if _posix_state(pid) != "Z":
-            continue
-        # 自分が親になった子だけを回収する。
-        if _posix_ppid(pid) != self_pid:
             continue
         _waitpid_pid(pid)
 
@@ -572,9 +646,9 @@ def _reap_unrelated_zombies() -> None:
     self_pid = os.getpid()
     tracked_pids: set[int] = set()
     with _STATE_LOCK:
-        tracked = list(_TRACKED_PROCESSES)
         adopted = dict(_ADOPTED_STARTS)
-    for process in tracked:
+    # 停止確認済みの木のゾンビは、ここでまとめて回収する。
+    for process in _open_tracked_processes():
         tracked_pids.update(int(pid) for pid in getattr(process, "_mf_seen_pids", set()) or [])
         tracked_pids.add(int(process.pid))
     for pid, parent in _proc_pid_parents():
@@ -614,36 +688,35 @@ def _adopted_worker_pids(
     """subreaper により自分の子になった、この Worker 由来の PID。"""
     if os.name == "nt":
         return []
+    self_pid = os.getpid()
+    children = [pid for pid, parent in _proc_pid_parents() if parent == self_pid]
+    # 直下の子が無ければ、付け替え孤児も無い。
+    if not children:
+        return []
     seen = set(getattr(process, "_mf_seen_pids", set()) or [])
     starts = dict(getattr(process, "_mf_seen_starts", {}) or {})
-    attach_start = str(getattr(process, "_mf_attach_start", "0") or "0")
     group_id = int(getattr(process, "_mf_group_id", None) or process.pid)
+    same_group = set(_posix_group_members(group_id)) | set(
+        _posix_session_members(group_id)
+    )
     cgroup_pids = set(_cgroup_member_pids(process))
-    self_pid = os.getpid()
     protected = _protected_popen_pids()
     found: list[int] = []
-    for pid, parent in _proc_pid_parents():
-        if parent != self_pid:
-            continue
+    for pid in children:
         if pid in protected or pid == int(process.pid) or pid in _INITIAL_CHILDREN:
             continue
         belongs = False
         # 一度見た子孫は、付け替え後も同じ Worker として扱う。
         if pid in seen and _same_start_values(starts.get(pid), _posix_starttime(pid)):
             belongs = True
-        # 同じグループ / セッションなら Worker 由来。
-        elif pid in _posix_group_members(group_id) or pid in _posix_session_members(group_id):
-            belongs = True
-        # cgroup に入っていれば二重 fork 後でも同じ Worker。
-        elif pid in cgroup_pids:
+        # 同じグループ / セッション、または cgroup なら Worker 由来。
+        elif pid in same_group or pid in cgroup_pids:
             belongs = True
         else:
             start = _posix_starttime(pid)
-            # 追跡窓が開いている間だけ、開始後に生まれた付け替え孤児を拾う。
+            # 木が生きていた期間に生まれた付け替え孤児を拾う。
             if (
-                _worker_trace_window_open(process, seen)
-                and start
-                and _start_not_before(start, attach_start)
+                _born_while_worker_alive(process, start)
                 and not _owned_by_other_worker(process, pid)
             ):
                 belongs = True
@@ -654,15 +727,21 @@ def _adopted_worker_pids(
     return found
 
 
-def _worker_trace_window_open(process: subprocess.Popen[str], seen: set[int]) -> bool:
-    """Worker 本体か記録済み子孫が /proc に残っている間は追跡窓を開く。"""
-    if process.poll() is None:
+def _born_while_worker_alive(process: subprocess.Popen[str], start: str | None) -> bool:
+    """開始時刻が Worker 起動から停止確認までの間なら True。"""
+    if not start:
+        return False
+    attach_start = str(getattr(process, "_mf_attach_start", "0") or "0")
+    if not _start_not_before(start, attach_start):
+        return False
+    closed = getattr(process, "_mf_closed_tick", None)
+    # 停止をまだ確認していなければ、監視の速さに関係なく拾う。
+    if closed is None:
         return True
-    for pid in seen:
-        # ゾンビでも、回収前なら付け替え孫を拾う窓を閉じない。
-        if _posix_state(int(pid)) is not None:
-            return True
-    return False
+    try:
+        return int(start) <= int(closed)
+    except ValueError:
+        return True
 
 
 def _owned_by_other_worker(process: subprocess.Popen[str], pid: int) -> bool:

@@ -11,6 +11,7 @@ import requests
 
 from modelforge.errors import ProviderError
 from modelforge.image.providers.base import ImageGenerationProvider
+from modelforge.urlmask import mask_url_credentials
 
 
 class ComfyUIImageProvider(ImageGenerationProvider):
@@ -48,7 +49,9 @@ class ComfyUIImageProvider(ImageGenerationProvider):
                 return response.json()
             return {}
         except requests.RequestException as exc:
-            raise ProviderError(f"ComfyUI に接続できません: {self.base_url}") from exc
+            raise ProviderError(
+                f"ComfyUI に接続できません: {mask_url_credentials(self.base_url)}"
+            ) from exc
 
     async def get_status(self) -> dict[str, Any]:
         try:

@@ -328,6 +328,15 @@
             <h3>ローカル推論エンジン</h3>
             <p class="muted">Forge や外部 llama.cpp が無くても、このアプリが llama-server と Diffusers Worker を起動できます。導入は同意後だけ行い、本体の .venv へ torch は入れません。導入後は画像生成で「ローカル Diffusers」を選び、Checkpoint と GGUF を指定します。</p>
             <pre id="engineStatus" class="log"></pre>
+            <div id="engineSources" class="muted">
+              <p>導入ボタンで取得するもの（容量は 2026-12 時点の概算。版によって変わります）:</p>
+              <ul>
+                <li>llama.cpp（<a href="https://github.com/ggml-org/llama.cpp/releases" target="_blank" rel="noopener">github.com/ggml-org/llama.cpp</a> の Releases、MIT License）: CPU 版 約 30MB。NVIDIA GPU がある Windows は CUDA 版 約 410MB と CUDA ランタイム 約 390MB（NVIDIA CUDA Toolkit EULA）。SHA-256 が一致しない場合は展開しません。</li>
+                <li>PyTorch 2.6.0（<a href="https://pytorch.org/" target="_blank" rel="noopener">pytorch.org</a> / PyPI、BSD-3-Clause）: GPU 版 約 2.5GB、CPU 版 約 200MB</li>
+                <li>diffusers 0.32.2 / transformers 4.48.3 / accelerate 1.3.0 / safetensors 0.5.2 / peft 0.14.0（PyPI、Apache-2.0）と依存パッケージ: 約 100MB</li>
+              </ul>
+              <p>独立環境の展開後は GPU 版で約 6GB のディスクを使います。MODELFORGE_DIFFUSERS_PYTHON を指定した場合、その環境は変更しません。</p>
+            </div>
             <label class="row"><input id="acceptEngineInstall" type="checkbox"> ローカル推論エンジンの取得と独立環境作成に同意します</label>
             <div class="row">
               <button class="ghost" id="refreshEngineBtn">エンジン状態を更新</button>
@@ -369,7 +378,8 @@
             <p>ループバック以外で API を公開する場合は MODELFORGE_API_TOKEN が必要です。</p>
             <p>ループバック待ち受けはローカル専用です。トークン未設定の外部公開はしません。トークン設定時は /docs も認証が必要です。</p>
             <p>外部 bind 時は、このマシンの LAN IP やホスト名からトークン付きでアクセスできます。別名 Host は拒否します。</p>
-            <p>伏せた URL を再保存しても資格情報は残します。不正なポートの URL は保存しません。</p>
+            <p>URL の認証情報、クエリの値、# 以降は伏せて表示します。伏せた URL をそのまま再保存すると元の値を残します。伏せ字を残したまま書き換えた URL と、不正なポートの URL は保存しません。</p>
+            <p>ローカル推論エンジンは取得元と SHA-256 を確認してから展開します。llama-server を停止できないときは Eject 失敗として扱い、次のモデルを載せません。</p>
             <p>Windows では start.bat から起動できます。Python 3.11 が必要です。既存の .venv が 3.11 以外でも削除せず退避します。依存が揃っていれば起動時に pip しません。</p>
             <p>HF_TOKEN などの環境変数は初回起動画面と設定画面から保存できます。秘密値は画面へ再表示しません。</p>
             <p>gated モデルは HF_TOKEN だけでは足りません。トークンと同じ Hugging Face アカウントで、モデルページの利用条件へ同意してください。</p>

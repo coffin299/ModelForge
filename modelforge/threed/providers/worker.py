@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -62,8 +63,12 @@ def run_worker_job(
     payload: dict[str, Any] | None = None,
     timeout_seconds: int = 30,
     extra_env: dict[str, str] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """キャンセル可能な Worker を起動する。"""
+    # 起動前にキャンセルされていれば、プロセスを作らない。
+    if cancel_event is not None and cancel_event.is_set():
+        raise ProviderError("Worker はキャンセルされました。")
     env = os.environ.copy()
     if extra_env:
         env.update(extra_env)
@@ -80,13 +85,16 @@ def run_worker_job(
     )
     # 親死亡後も子を止められるよう、起動直後にグループ ID を残す。
     attach_process_group(process)
+    # 停止確認のために、どのジョブの Worker かを残す。
+    process._mf_job_id = job_id  # type: ignore[attr-defined]
     _ACTIVE_WORKERS[job_id] = process
     _RECENT_WORKERS.append(process)
     try:
         stdout, stderr = wait_process(
             process,
             timeout_seconds,
-            cancelled=lambda: bool(getattr(process, "_mf_cancelled", False)),
+            cancelled=lambda: bool(getattr(process, "_mf_cancelled", False))
+            or (cancel_event is not None and cancel_event.is_set()),
             stdin_text=None if payload is None else json.dumps(payload),
         )
     except TimeoutError as exc:
@@ -108,6 +116,21 @@ def cancel_worker(job_id: str) -> bool:
         return False
     # 待機側と communicate が衝突しないよう、停止依頼だけ行う。
     return request_cancel(process)
+
+
+def worker_process_state(job_id: str) -> str:
+    """ジョブの Worker が none / running / stopped のどれかを返す。"""
+    processes = [
+        process
+        for process in list(_ACTIVE_WORKERS.values()) + list(_RECENT_WORKERS)
+        if getattr(process, "_mf_job_id", None) == job_id
+    ]
+    # まだ起動していないか、停止確認後に一覧から外れた。
+    if not processes:
+        return "none"
+    if all(process_group_stopped(process) for process in processes):
+        return "stopped"
+    return "running"
 
 
 def wait_for_workers(timeout_seconds: float = 8) -> bool:

@@ -1,0 +1,120 @@
+"""ローカルエンジンの取得元、整合性、実行ファイルを確認する。"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from modelforge.config import AppConfig
+from modelforge.env_settings import is_allowed_executable
+from modelforge.errors import ConfigError, DownloadError
+from modelforge.urlmask import mask_url_credentials
+
+# llama.cpp の配布で実際に使われるホストだけを許可する。IP 直指定は通らない。
+ALLOWED_DOWNLOAD_HOSTS = frozenset(
+    {
+        "api.github.com",
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com",
+    }
+)
+# 配布元リポジトリの資産 URL の先頭。
+LLAMA_ASSET_PREFIX = "https://github.com/ggml-org/llama.cpp/releases/download/"
+# 1 資産の上限。現行の CUDA ランタイム（約 600MB）に余裕を持たせる。
+MAX_ASSET_BYTES = 2 * 1024**3
+# llama.cpp の nightly タグは b と数字だけ。
+_TAG_PATTERN = re.compile(r"b\d{1,8}")
+_DIGEST_PATTERN = re.compile(r"sha256:([0-9a-fA-F]{64})")
+
+
+def validate_download_url(url: str) -> str:
+    """https の許可ホストだけを通す。"""
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError as exc:
+        raise DownloadError("ダウンロード URL が不正です。") from exc
+    safe = mask_url_credentials(url)
+    # 平文や別スキームは中間者に差し替えられる。
+    if parsed.scheme != "https":
+        raise DownloadError(f"https 以外の取得元は使いません: {safe}")
+    # userinfo はホスト偽装に使われる。
+    if parsed.username is not None or parsed.password is not None:
+        raise DownloadError(f"資格情報付きの取得元は使いません: {safe}")
+    if (parsed.hostname or "").lower() not in ALLOWED_DOWNLOAD_HOSTS:
+        raise DownloadError(f"許可していない取得元です: {safe}")
+    if port not in (None, 443):
+        raise DownloadError(f"許可していないポートです: {safe}")
+    return url
+
+
+def validate_release_tag(tag: str) -> str:
+    """URL やファイル名へ埋め込む前にタグ形式を確認する。"""
+    if not _TAG_PATTERN.fullmatch(str(tag)):
+        raise DownloadError(f"llama.cpp のタグ形式が不正です: {str(tag)[:40]!r}")
+    return str(tag)
+
+
+def parse_sha256_digest(digest: object) -> str:
+    """GitHub の digest（sha256:...）を取り出す。無ければ導入しない。"""
+    match = _DIGEST_PATTERN.fullmatch(str(digest or ""))
+    if match is None:
+        raise DownloadError("配布資産の SHA-256 digest が無いため導入しません。")
+    return match.group(1).lower()
+
+
+def verify_file_digest(path: Path, sha256: str, size: int) -> None:
+    """サイズと SHA-256 が一致しなければ、取得物を消して失敗にする。"""
+    actual_size = path.stat().st_size
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if actual_size == size and digest.hexdigest() == sha256:
+        return
+    # 改ざんや破損した取得物は残さない。展開もしない。
+    path.unlink(missing_ok=True)
+    raise DownloadError(f"ダウンロードの検証に失敗しました: {path.name}")
+
+
+def assert_isolated_python(config: AppConfig, python: Path) -> None:
+    """本体 Python や本体の venv へ torch を入れない・実行させない。"""
+    candidate = Path(os.path.abspath(python))
+    current = Path(os.path.abspath(sys.executable))
+    # 起動中の本体インタプリタは拒否する。
+    if candidate == current:
+        raise ConfigError("本体 Python へ torch は入れません。")
+    protected = [Path(os.path.abspath(config.root / ".venv"))]
+    # 本体が venv 実行なら、その venv も守る。
+    if sys.prefix != sys.base_prefix:
+        protected.append(Path(os.path.abspath(sys.prefix)))
+    for venv in protected:
+        # venv の python は symlink なので、解決前後の両方で確認する。
+        if venv in candidate.parents or venv.resolve() in candidate.resolve().parents:
+            raise ConfigError("本体 .venv へ torch は入れません。")
+    # venv でないのに本体と同じ実体を指すものは本体 Python とみなす。
+    is_venv = (candidate.parent.parent / "pyvenv.cfg").is_file()
+    if not is_venv and candidate.resolve() == current.resolve():
+        raise ConfigError("本体 Python へ torch は入れません。")
+
+
+def is_llama_server_executable(path: Path) -> bool:
+    """llama-server という名前の実在ファイルだけを許可する。"""
+    return is_allowed_executable("MODELFORGE_LLAMA_SERVER", path)
+
+
+def is_worker_python(config: AppConfig, path: Path) -> bool:
+    """Diffusers Worker に使ってよい独立 Python かを返す。"""
+    if not is_allowed_executable("MODELFORGE_DIFFUSERS_PYTHON", path):
+        return False
+    try:
+        assert_isolated_python(config, path)
+    except ConfigError:
+        return False
+    return True

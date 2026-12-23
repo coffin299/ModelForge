@@ -77,7 +77,7 @@ modelforge/
 - cloud: インターフェースと Capability。具体サービスは未接続の Adapter
 - llm mock / llama.cpp OpenAI 互換 API
 - 画像 Checkpoint / VAE と LLM GGUF はファイルパスで指定し、`runtime/ui_prefs.json` に保存する。削除済みの保存パスは空へ落とし、未指定項目は再検証しない。LLM の名前指定は `.gguf` 必須。画像の名前指定は対応拡張子必須。手編集の不正値は GET で空へ落とす。保存失敗は UI に理由を出す
-- 外部 llama.cpp が応答すればそれを使う。応答が無く、GGUF と llama-server があるときは ModelForge がローカル起動する。自分が起動したサーバは eject 時に止める。ユーザーが先に起動したサーバは止めない
+- 外部 llama.cpp が応答すればそれを使う。応答が無く、GGUF と llama-server があるときは ModelForge がローカル起動する。自分が起動したサーバは eject 時に止める。ユーザーが先に起動したサーバは止めない。停止を確認できないときは管理記録を残して `ejected: False` とし、次の eject で同じプロセスの停止を再試行する。起動と停止はロックで直列化し、停止できないうちは新しいサーバを起動しない。起動待ち中の停止要求やキャンセルは起動を中止する。`/models` が 2xx の OpenAI 互換応答でなければ LLM サーバとみなさない。Diffusers の生成 Worker が実行中の間は eject 成功と申告しない。エンジンの取得は https の GitHub 許可ホストだけを使い、リダイレクト先も確認し、タグ形式・サイズ上限・SHA-256 を検証してから展開する
 
 接続できない場合はエラーを返し、成功したように見せない。
 
@@ -148,7 +148,7 @@ py -3.11 -m modelforge serve
 
 既定 URL は `http://127.0.0.1:8765`。初期画像生成 Provider は mock。初回起動では環境設定画面を出し、`HF_TOKEN` などを `.env` へ保存できる。`PUT /api/env` は画面の CSRF か現在の API トークンが無いと拒否する。実行ファイルパスは絶対パス・実在・許可した名前または拡張子を確認する。`MODELFORGE_API_TOKEN` は保存直後から認証へ使い、無認証では消去できない。URL 資格情報は応答で伏せ、`.env` は所有者だけが読める権限で書き、固定名 `.env.tmp` は使わない。秘密値は API 応答へ含めない。gated モデルはトークン設定後も、同じ Hugging Face アカウントで利用条件へ同意していないと取得できない。未対応の `init_image` / `denoise` は黙殺せず拒否する。画像が確定していない submitted 結果へ `result_id` は発行しない。
 
-既定のループバック待ち受けはローカル専用で、トークン未設定の外部公開はしない。`--host 0.0.0.0` などループバック以外で待ち受ける場合は `MODELFORGE_API_TOKEN` が必要。外部 bind 時は、このマシンの LAN IP とホスト名を Host 許可へ足す。`MODELFORGE_ALLOWED_HOSTS` で追加 Host を指定できる。`evil.example` のような別名 Host は拒否する。トークン設定時は `/api/` と `/docs` に `Authorization: Bearer` または `X-ModelForge-Token` が必要。比較は定数時間で行う。モデルスキャンは `models` / `loras` / `llm` 配下だけを許可し、解決後にルート外へ出るシンボリックリンクは数えない。`.env*`、`.envrc`、`id_rsa`、`credentials.json` は読み込み拒否する。URL の資格情報は応答で伏せ、マスク済み URL の再保存では既存値を残す。不正なポートの URL は保存前に拒否する。
+既定のループバック待ち受けはローカル専用で、トークン未設定の外部公開はしない。`--host 0.0.0.0` などループバック以外で待ち受ける場合は `MODELFORGE_API_TOKEN` が必要。外部 bind 時は、このマシンの LAN IP とホスト名を Host 許可へ足す。`MODELFORGE_ALLOWED_HOSTS` で追加 Host を指定できる。`evil.example` のような別名 Host は拒否する。トークン設定時は `/api/` と `/docs` に `Authorization: Bearer` または `X-ModelForge-Token` が必要。比較は定数時間で行う。モデルスキャンは `models` / `loras` / `llm` 配下だけを許可し、解決後にルート外へ出るシンボリックリンクは数えない。`.env*`、`.envrc`、`id_rsa`、`credentials.json` は読み込み拒否する。URL の認証情報・クエリの値・フラグメントは応答とエラー文で伏せ、マスク済み URL の再保存では既存値を残し、伏せ字を残した編集は拒否する。不正なポートの URL は保存前に拒否する。
 
-画像生成は `/api/image/jobs` で開始し、job_id を返してからキャンセルできるようにする。Worker の setsid 子孫と、subreaper 配下へ付け替わった子孫は PID と開始時刻で残存確認する。引き取ったゾンビは Popen の子を横取りせず waitpid し、ゾンビを生存とはみなさない。孫が残っているときは stopped と申告しない。学習は queued で返し、終了時に `finish("training")` で GPU ロックを返す。複数視点は承認後に同じセッションで次方向を生成する。承認済み結果の `image_path` が空なら参照画像として渡さない。
+画像生成は `/api/image/jobs` で開始し、job_id を返してからキャンセルできるようにする。Worker の setsid 子孫と、subreaper 配下へ付け替わった子孫は PID と開始時刻で残存確認する。引き取ったゾンビは Popen の子を横取りせず waitpid し、ゾンビを生存とはみなさない。孫が残っているときは stopped と申告しない。subreaper は Popen より前に有効化し、直近の起動から短い間と、停止を確認できていない Worker がある間は外さない。付け替わった孤児の帰属は監視の速さではなく開始時刻（Worker 起動から停止確認まで）で判定し、停止は 2 回続けて確認する。学習は queued で返し、終了時に `finish("training")` で GPU ロックを返す。複数視点は承認後に同じセッションで次方向を生成する。承認済み結果の `image_path` が空なら参照画像として渡さない。
 

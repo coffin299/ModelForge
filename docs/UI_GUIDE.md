@@ -22,7 +22,7 @@ This guide describes each ModelForge UI item in Japanese and English.
 | 最終出力 | FBX / GLB を出力します。 | Exports FBX or GLB. |
 | LoRA管理 | LoRA の登録、スキャン、Mock 学習の開始とキャンセルを行います。 | Registers and scans LoRA files, and starts or cancels mock training. |
 | 設定 | GPU、eject、ローカル推論エンジン、環境変数、モデルダウンロードを扱います。 | Manages GPU, eject, local inference engines, environment variables, and model downloads. |
-| ローカルエンジンを導入 | 同意後に llama-server と Diffusers 独立環境を `runtime/engines` へ入れます。本体 `.venv` は変えません。導入 API は画面の CSRF か API トークンが必要です。 | After consent, installs llama-server and an isolated Diffusers environment into `runtime/engines`. The main `.venv` is left unchanged. The install API requires the page CSRF value or an API token. |
+| ローカルエンジンを導入 | 同意欄の上に取得元・ライセンス・容量の目安を表示します。同意後に llama-server と Diffusers 独立環境を `runtime/engines` へ入れます。llama.cpp は SHA-256 とサイズが一致しない場合は展開しません。pip は固定版です。本体 `.venv` と `MODELFORGE_DIFFUSERS_PYTHON` で指定した環境は変えません。同時に 2 件は実行できません。導入 API は画面の CSRF か API トークンが必要です。 | Source, license, and approximate size are shown above the consent box. After consent, installs llama-server and an isolated Diffusers environment into `runtime/engines`. llama.cpp is extracted only when SHA-256 and size match. pip packages are pinned. The main `.venv` and any environment set in `MODELFORGE_DIFFUSERS_PYTHON` are left unchanged. Only one install runs at a time. The install API requires the page CSRF value or an API token. |
 | ログ | プロンプトとジョブ履歴を表示します。 | Shows prompt and job history. |
 | ヘルプ | 接続方針と制限を表示します。 | Shows connection rules and limits. |
 
@@ -88,7 +88,7 @@ This guide describes each ModelForge UI item in Japanese and English.
 | --- | --- | --- |
 | 初回の環境設定 | 初回起動時に `HF_TOKEN` など必要な環境変数を入力します。あとから設定画面でも変更できます。 | On first launch, enter needed environment variables such as `HF_TOKEN`. You can change them later in Settings. |
 | HF_TOKEN | gated モデル取得用です。保存後は設定済みとだけ表示し、値は再表示しません。 | Used for gated model downloads. After saving, the UI only shows that it is set. |
-| 環境変数を保存 | 許可したキーだけを `.env` へ書き、同じプロセスへ反映します。API Token は保存後すぐに認証へ使い、消去には現在のトークンが必要です。伏せた URL を再保存しても資格情報は残し、不正なポートの URL は保存しません。 | Writes only allowed keys to `.env` and applies them to the current process. The API token is used immediately after save, and clearing it requires the current token. Resaving a masked URL keeps the stored credentials, and invalid URL ports are not saved. |
+| 環境変数を保存 | 許可したキーだけを `.env` へ書き、同じプロセスへ反映します。API Token は保存後すぐに認証へ使い、消去には現在のトークンが必要です。URL の認証情報・クエリの値・`#` 以降は伏せます。伏せた URL をそのまま再保存すると元の値を残し、伏せ字を残したまま書き換えた URL と不正なポートの URL は保存しません。 | Writes only allowed keys to `.env` and applies them to the current process. The API token is used immediately after save, and clearing it requires the current token. URL credentials, query values, and fragments are masked. Resaving a masked URL unchanged keeps the stored value; edited URLs that still contain `***` and invalid ports are not saved. |
 | モデルダウンロード | 環境設定のあと、または設定画面から開きます。 | Opens after first-launch environment setup, or from Settings. |
 | ライセンス同意 | 確認なしでは取得しません。 | Download does not start without license confirmation. |
 | enabled: false の許可 | 仮登録モデルの取得を許可します。画面のチェックが API へ送られます。 | Allows downloading placeholder registry models. The checkbox is sent to the API. |

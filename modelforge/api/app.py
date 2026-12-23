@@ -590,7 +590,8 @@ def create_app() -> FastAPI:
 
     @app.get("/api/engines")
     async def engines_status():
-        return engine_status(config)
+        # 独立 Python の import 確認は時間がかかるので、イベントループを止めない。
+        return await asyncio.to_thread(engine_status, config)
 
     @app.post("/api/engines/install")
     async def engines_install(request: Request, body: EngineInstallRequest):

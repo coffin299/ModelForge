@@ -6,11 +6,12 @@ import os
 import tempfile
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 from modelforge.auth import get_hf_token
 from modelforge.config import AppConfig
 from modelforge.errors import ConfigError
+from modelforge.urlmask import MASK, mask_url_credentials
 
 # GUI で編集できるキー。秘密値は応答へ出さない。
 ENV_FIELDS: tuple[dict[str, Any], ...] = (
@@ -303,6 +304,13 @@ def _validate_url_value(key: str, value: str) -> None:
         raise ConfigError(f"{key} のポートが不正です。")
 
 
+def is_allowed_executable(key: str, path: Path) -> bool:
+    """環境変数や PATH 経由の実行ファイルにも、GUI 保存と同じ名前規則を適用する。"""
+    allowed = {item.lower() for item in _PATH_RULES[key].get("names") or set()}
+    # 実在する通常ファイルで、許可された名前だけを通す。
+    return path.is_file() and path.name.lower() in allowed
+
+
 def _validate_path_value(key: str, value: str) -> None:
     """実行ファイルや Worker ルートが安全に使える実体かを確認する。"""
     path = Path(value)
@@ -352,27 +360,6 @@ def _is_masked_url_resubmit(key: str, text: str, file_values: dict[str, str]) ->
     return bool(masked) and text == masked
 
 
-def mask_url_credentials(value: str) -> str:
-    """URL に埋め込まれた user:pass を伏せる。"""
-    try:
-        parsed = urlsplit(value)
-    except ValueError:
-        return value
-    # 資格情報が無ければ原文を返す。
-    if parsed.username is None and parsed.password is None:
-        return value
-    host = parsed.hostname or ""
-    # IPv6 は角括弧を戻す。
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    user = parsed.username or ""
-    auth = f"{user}:***" if user or parsed.password else ""
-    netloc = f"{auth}@{host}" if auth else host
-    if parsed.port:
-        netloc = f"{netloc}:{parsed.port}"
-    return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
-
-
 def _format_assignment(key: str, value: str) -> str:
     """空白を含む値は引用して 1 行にする。"""
     # 空白が無ければそのまま書く。
@@ -411,6 +398,11 @@ def save_env_settings(
         # 画面のマスク済み URL が再送されたら、既存の資格情報を残す。
         if key in _URL_KEYS and text and _is_masked_url_resubmit(key, text, file_values):
             continue
+        # 伏せ字を含んだまま編集した URL は、資格情報を壊すので保存しない。
+        if key in _URL_KEYS and MASK in text:
+            raise ConfigError(
+                f"{key} に伏せ字（***）が残っています。資格情報を入力し直してください。"
+            )
         updates[key] = text
     if not updates:
         return public_env_status(config)

@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +15,51 @@ from modelforge.config import load_config
 from modelforge.engines.llama_runtime import diffusers_python
 from modelforge.errors import ProviderError
 from modelforge.image.providers.base import ImageGenerationProvider
-from modelforge.threed.providers.worker import cancel_worker, run_worker_job
+from modelforge.threed.providers.worker import (
+    cancel_worker,
+    run_worker_job,
+    worker_process_state,
+)
+
+# 生成スレッドの実体を追跡する。asyncio 側のキャンセルではスレッドは止まらない。
+_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="modelforge-diffusers")
+_JOBS_LOCK = threading.Lock()
+# job_id -> (生成 Future, キャンセル旗)。
+_JOBS: dict[str, tuple[Future, threading.Event]] = {}
+# キャンセル済みジョブの停止を eject 前に待つ上限。
+_CANCEL_WAIT_SECONDS = 8.0
+
+
+def running_generate_jobs() -> list[str]:
+    """Worker がまだ VRAM を持ち得る生成ジョブを返す。"""
+    with _JOBS_LOCK:
+        items = list(_JOBS.items())
+    running: list[str] = []
+    for job_id, (future, _event) in items:
+        state = worker_process_state(job_id)
+        # 起動前や起動準備中も、実行中として扱う。
+        if state == "running" or (state == "none" and not future.done()):
+            running.append(job_id)
+            continue
+        if future.done():
+            with _JOBS_LOCK:
+                _JOBS.pop(job_id, None)
+    return running
+
+
+def _wait_cancelled_jobs() -> list[str]:
+    """キャンセル済みジョブの停止を少し待ち、残った実行中ジョブを返す。"""
+    deadline = time.time() + _CANCEL_WAIT_SECONDS
+    while True:
+        running = running_generate_jobs()
+        with _JOBS_LOCK:
+            cancelling = any(
+                job_id in _JOBS and _JOBS[job_id][1].is_set() for job_id in running
+            )
+        # キャンセルしていないジョブは待たずに未解放と返す。
+        if not cancelling or time.time() >= deadline:
+            return running
+        time.sleep(0.05)
 
 
 class DiffusersWorkerProvider(ImageGenerationProvider):
@@ -23,8 +70,6 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
     def __init__(self, output_dir: Path, provider_id: str = "diffusers") -> None:
         self.provider_id = provider_id
         self.output_dir = output_dir
-        # 実行中ジョブ。キャンセル時に Worker を止める。
-        self._active_job_id: str | None = None
 
     def _python(self) -> str:
         """独立 Worker Python を返す。本体 Python へは倒さない。"""
@@ -43,7 +88,8 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
         current = os.environ.get("PYTHONPATH", "")
         root = str(config.root)
         joined = root if not current else root + os.pathsep + current
-        return {"PYTHONPATH": joined}
+        # 独立環境にも pycache を書かせない。
+        return {"PYTHONPATH": joined, "PYTHONDONTWRITEBYTECODE": "1"}
 
     async def get_status(self) -> dict[str, Any]:
         try:
@@ -90,21 +136,30 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         payload = dict(request)
         payload["output_path"] = str(output_path)
-        self._active_job_id = job_id
+        python = self._python()
+        cancel_event = threading.Event()
+        future = _EXECUTOR.submit(
+            run_worker_job,
+            job_id,
+            python,
+            ["-m", "modelforge.workers.diffusers_worker", "generate"],
+            payload,
+            int(request.get("timeout_seconds") or 900),
+            self._worker_env(),
+            cancel_event,
+        )
+        with _JOBS_LOCK:
+            _JOBS[job_id] = (future, cancel_event)
         try:
-            completed = await asyncio.to_thread(
-                run_worker_job,
-                job_id,
-                self._python(),
-                ["-m", "modelforge.workers.diffusers_worker", "generate"],
-                payload,
-                int(request.get("timeout_seconds", 900)),
-                self._worker_env(),
-            )
+            completed = await asyncio.wrap_future(future)
+        except asyncio.CancelledError:
+            # タスクの割り込みを Worker へ伝え、生成を続けさせない。
+            cancel_event.set()
+            raise
         except (TimeoutError, ProviderError) as exc:
             raise ProviderError(str(exc)) from exc
         finally:
-            self._active_job_id = None
+            running_generate_jobs()
         if completed.returncode != 0:
             detail = (completed.stderr or completed.stdout or "").strip()
             raise ProviderError(
@@ -117,8 +172,18 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
         return {"job_id": job_id, "status": "unknown"}
 
     async def cancel(self, job_id: str) -> dict[str, Any]:
+        with _JOBS_LOCK:
+            entry = _JOBS.get(job_id)
+        if entry is not None:
+            future, cancel_event = entry
+            cancel_event.set()
+            # 未開始ならここで取り消せる。実行中には効かない。
+            future.cancel()
         # 実行中 Worker があればプロセスグループごと止める。
         stopped = await asyncio.to_thread(cancel_worker, job_id)
+        if not stopped and entry is not None:
+            running = await asyncio.to_thread(running_generate_jobs)
+            stopped = job_id not in running
         # 止まっていないのに cancelled と申告しない。
         status = "cancelled" if stopped else "cancelling"
         return {"job_id": job_id, "status": status, "stopped": stopped}
@@ -126,15 +191,28 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
     async def load_model(self, config: dict[str, Any] | None = None) -> dict[str, Any]:
         """Diffusers は generate 時に Worker プロセス内でロードする。"""
         status = await self.get_status()
+        # この時点では常駐モデルが無いので、ロード済みとは申告しない。
         return {
             "provider_id": self.provider_id,
-            "loaded": bool(status.get("available")),
+            "loaded": False,
+            "ready": bool(status.get("available")),
             "detail": config or {},
         }
 
     async def unload_model(self) -> dict[str, Any]:
-        """Worker プロセス終了で VRAM が解放される。"""
-        # 常駐サーバではないため、追加の unload API は不要。
+        """Worker プロセス終了で VRAM が解放される。実行中なら解放と申告しない。"""
+        running = await asyncio.to_thread(_wait_cancelled_jobs)
+        if running:
+            return {
+                "provider_id": self.provider_id,
+                "loaded": True,
+                "ejected": False,
+                "unload_kind": "worker",
+                "warning": (
+                    "Diffusers の生成 Worker が実行中のため Eject できません: "
+                    + ", ".join(running)
+                ),
+            }
         return {
             "provider_id": self.provider_id,
             "loaded": False,

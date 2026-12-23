@@ -11,6 +11,7 @@ import requests
 
 from modelforge.errors import ProviderError
 from modelforge.image.providers.base import ImageGenerationProvider
+from modelforge.urlmask import mask_url_credentials
 
 
 class ForgeImageProvider(ImageGenerationProvider):
@@ -53,7 +54,9 @@ class ForgeImageProvider(ImageGenerationProvider):
             response.raise_for_status()
             return response.json()
         except requests.RequestException as exc:
-            raise ProviderError(f"Forge に接続できません: {self.base_url}") from exc
+            raise ProviderError(
+                f"Forge に接続できません: {mask_url_credentials(self.base_url)}"
+            ) from exc
 
     def _post(self, path: str, payload: dict[str, Any] | None = None) -> Any:
         try:
