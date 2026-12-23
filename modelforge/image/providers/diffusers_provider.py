@@ -94,7 +94,9 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
     async def cancel(self, job_id: str) -> dict[str, Any]:
         # 実行中 Worker があればプロセスグループごと止める。
         stopped = await asyncio.to_thread(cancel_worker, job_id)
-        return {"job_id": job_id, "status": "cancelled", "stopped": stopped}
+        # 止まっていないのに cancelled と申告しない。
+        status = "cancelled" if stopped else "cancelling"
+        return {"job_id": job_id, "status": status, "stopped": stopped}
 
     async def load_model(self, config: dict[str, Any] | None = None) -> dict[str, Any]:
         """Diffusers は generate 時に Worker プロセス内でロードする。"""

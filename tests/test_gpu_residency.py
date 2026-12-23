@@ -34,6 +34,7 @@ class ResidencyControllerTests(unittest.TestCase):
         self.assertFalse(llm.loaded)
         self.assertFalse(image.loaded)
         self.assertEqual(residency.loaded_roles(), [])
+        asyncio.run(residency.finish("threed", owner_token=residency._owner_token))
 
     def test_finish_ejects_after_use(self) -> None:
         gpu = GpuResourceManager(allow_unknown=True)

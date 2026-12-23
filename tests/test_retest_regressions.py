@@ -117,7 +117,7 @@ class RetestGpuTests(unittest.TestCase):
 
         residency.register_backend("llm", lambda: BrokenLlama())
         asyncio.run(residency.prepare("image"))
-        asyncio.run(residency.finish("image"))
+        asyncio.run(residency.finish("image", owner_token=residency._owner_token))
         self.assertFalse(residency.status()["halted"])
 
     def test_training_api_releases_lock(self) -> None:
@@ -527,9 +527,9 @@ class LatestGpuRetestTests(unittest.TestCase):
         asyncio.run(image.load_model({}))
         asyncio.run(residency.prepare("image"))
         residency.last_provider_ids["image"] = "comfyui"
-        asyncio.run(residency.finish("image", image))
+        asyncio.run(residency.finish("image", image, owner_token=residency._owner_token))
         asyncio.run(residency.prepare("llm"))
-        asyncio.run(residency.finish("llm"))
+        asyncio.run(residency.finish("llm", owner_token=residency._owner_token))
         events = asyncio.run(residency.eject_all())
         self.assertEqual(calls["count"], 0)
         self.assertFalse(residency.status()["halted"])

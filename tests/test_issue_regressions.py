@@ -114,7 +114,7 @@ class Issue1GpuTests(unittest.TestCase):
         gpu = GpuResourceManager(allow_unknown=True)
         residency = ModelResidencyController(gpu, eject_after_use=True, settle_ms=0)
         asyncio.run(residency.prepare("image", eject_after_use=False))
-        asyncio.run(residency.finish("image"))
+        asyncio.run(residency.finish("image", owner_token=residency._owner_token))
         self.assertTrue(residency.eject_after_use)
 
     def test_unimplemented_unload_is_not_success(self) -> None:

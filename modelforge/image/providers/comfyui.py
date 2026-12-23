@@ -204,8 +204,9 @@ class ComfyUIImageProvider(ImageGenerationProvider):
         if not prompt_id:
             raise ProviderError("ComfyUI が prompt_id を返しませんでした。")
         job_id = str(request.get("job_id") or prompt_id)
-        # POST 中にキャンセルされた場合も、以降の待機へ進まない。
+        # POST 中にキャンセルされた場合は、登録後にもう一度 interrupt する。
         if job_id in self._cancelled:
+            await asyncio.to_thread(self._request, "POST", "/interrupt")
             raise ProviderError("ComfyUI の生成はキャンセルされました。")
         # キャンセル API が見つけられるよう、待ち始める前に記録する。
         self._jobs[job_id] = {

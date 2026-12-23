@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -14,12 +15,15 @@ from modelforge.procutil import (
     drain_process,
     kill_process_tree,
     process_group_kwargs,
+    process_group_stopped,
     request_cancel,
     wait_process,
 )
 
 # 実行中 Worker。キャンセル時にプロセスを止める。
 _ACTIVE_WORKERS: dict[str, subprocess.Popen[str]] = {}
+# 終了待ちの Worker。GPU ロック解放前に死亡確認する。
+_RECENT_WORKERS: list[subprocess.Popen[str]] = []
 
 
 def worker_python(env_name: str) -> str | None:
@@ -77,6 +81,7 @@ def run_worker_job(
     # 親死亡後も子を止められるよう、起動直後にグループ ID を残す。
     attach_process_group(process)
     _ACTIVE_WORKERS[job_id] = process
+    _RECENT_WORKERS.append(process)
     try:
         stdout, stderr = wait_process(
             process,
@@ -103,6 +108,25 @@ def cancel_worker(job_id: str) -> bool:
         return False
     # 待機側と communicate が衝突しないよう、停止依頼だけ行う。
     return request_cancel(process)
+
+
+def wait_for_workers(timeout_seconds: float = 8) -> bool:
+    """起動済み Worker がすべて止まるまで待つ。残っていれば False。"""
+    deadline = time.time() + max(0.1, float(timeout_seconds))
+    while time.time() < deadline:
+        alive = [
+            process
+            for process in list(_ACTIVE_WORKERS.values()) + list(_RECENT_WORKERS)
+            if not process_group_stopped(process)
+        ]
+        if not alive:
+            _RECENT_WORKERS.clear()
+            return True
+        time.sleep(0.05)
+    return not any(
+        not process_group_stopped(process)
+        for process in list(_ACTIVE_WORKERS.values()) + list(_RECENT_WORKERS)
+    )
 
 
 def require_worker_python(env_name: str, label: str) -> str:

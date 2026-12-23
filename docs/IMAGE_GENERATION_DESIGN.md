@@ -76,7 +76,7 @@ modelforge/
 - diffusers: 独立 Worker。未導入なら明確に失敗
 - cloud: インターフェースと Capability。具体サービスは未接続の Adapter
 - llm mock / llama.cpp OpenAI 互換 API
-- 画像 Checkpoint / VAE と LLM GGUF はファイルパスで指定し、`runtime/ui_prefs.json` に保存する。削除済みの保存パスは空へ落とし、未指定項目は再検証しない。LLM の名前指定は `.gguf` 必須。保存失敗は UI に理由を出す
+- 画像 Checkpoint / VAE と LLM GGUF はファイルパスで指定し、`runtime/ui_prefs.json` に保存する。削除済みの保存パスは空へ落とし、未指定項目は再検証しない。LLM の名前指定は `.gguf` 必須。画像の名前指定は対応拡張子必須。手編集の不正値は GET で空へ落とす。保存失敗は UI に理由を出す
 - ModelForge は llama.cpp サーバを起動しない。GGUF の実ロードは起動済みサーバ側の責務とする
 
 接続できない場合はエラーを返し、成功したように見せない。
@@ -122,6 +122,9 @@ Forge は `/sdapi/v1/unload-checkpoint`、ComfyUI は `/free` を使う。llama.
 10. 未ロード / ロード失敗 / ロード前キャンセルの unload は `not_loaded` とし、VRAM が減っていなくても Scheduler を止めない。本当にロードされていたのに解放を確認できない場合は従来通り停止する
 11. settle 再検証では、1 回目に落とした `ejected` を減少確認で復元する。直後の二重 `finish` は同じ結果を返し、再 unload しない
 12. Worker は起動時にプロセスグループ ID を保存し、親死亡後もグループ全体を止める。キャンセルは待機へ伝え、止まったときだけ成功と返す
+13. Forge は txt2img 成功後にだけロード済みとし、生成失敗では Scheduler を止めない。本当にロード済みで解放未確認なら停止する
+14. 3D の status 確認は `to_thread` で行い、キャンセル済みなら生成しない。止まっていないときは `cancelled` と申告しない
+15. 画像 / 3D の GPU ロックは Worker 死亡後に解放し、次の prepare でも旧 Worker の死亡を確認する
 
 ## 8. 未検証事項
 

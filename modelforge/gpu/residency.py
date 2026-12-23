@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+from uuid import uuid4
 
 from modelforge.errors import GpuError
 from modelforge.gpu.manager import GpuResourceManager, GpuSnapshot
@@ -174,10 +175,13 @@ class ModelResidencyController:
                     )
             # この prepare に対応する finish を待つ。
             self._finish_pending = True
+            # bind 前の隙間で旧 finish がロックを奪わないよう仮トークンを置く。
+            self._owner_token = f"pending-{uuid4().hex}"
             return snapshot
         except Exception:
             # 開始できなかった場合はロックを戻す。
             self._finish_pending = False
+            self._owner_token = None
             if self._lock.locked():
                 self._lock.release()
             raise

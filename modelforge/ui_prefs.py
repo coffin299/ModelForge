@@ -160,13 +160,11 @@ def _drop_missing_saved_path(
     text = str(value or "").strip()
     if not text:
         return ""
-    # 名前指定はファイル実在を要求しない。
-    if not looks_like_filesystem_path(text):
-        return text
     try:
-        return str(resolve_model_file(text, config, suffixes))
+        # 手編集の不正値も GET で落とし、後続操作を止めない。
+        return _clean_saved_path(text, config, suffixes)
     except StorageError:
-        # 削除済みモデルで生成や部分更新を止めない。
+        # 削除済みモデルや不正名で生成や部分更新を止めない。
         return ""
 
 
@@ -185,7 +183,7 @@ def _clean_saved_path(value: Any, config: AppConfig, suffixes: set[str]) -> str:
     # LLM の名前指定は .gguf だけ残す。
     if suffixes == LLM_MODEL_SUFFIXES and suffix not in LLM_MODEL_SUFFIXES:
         raise StorageError("LLM モデル名は .gguf で終わる必要があります。")
-    # 画像の名前指定は対応拡張子だけ残す。
-    if suffixes == IMAGE_MODEL_SUFFIXES and suffix and suffix not in IMAGE_MODEL_SUFFIXES:
-        raise StorageError(f"未対応のモデル拡張子です: {suffix}")
+    # 画像の名前指定も対応拡張子を必須にする。
+    if suffixes == IMAGE_MODEL_SUFFIXES and suffix not in IMAGE_MODEL_SUFFIXES:
+        raise StorageError("画像モデル名は対応拡張子で終わる必要があります。")
     return text

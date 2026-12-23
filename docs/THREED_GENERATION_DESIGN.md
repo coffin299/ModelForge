@@ -42,6 +42,8 @@ docs/THREED_GENERATION_DESIGN.md
 - Multi-view の `view_id`（`front`、`left_side`、`right_side`、`back`、`front_three_quarter`、`face_closeup`）を維持する
 - GPU 排他に `threed` と `blender` 役割を追加する
 - 低 VRAM 時は画像モデルを eject してから 3D Worker を起動し、Worker 終了後に VRAM を解放する
+- 3D の status 確認は `to_thread` で行い、キャンセル済みなら生成しない。止まっていないときは `cancelled` と申告しない
+- GPU ロックは Worker 死亡後に解放し、次の prepare でも旧 Worker の死亡を確認する
 - モデル取得は既存 registry / license gate / download CLI を使う
 - UI は既存ページへ 3D と Blender の区画を追加する
 

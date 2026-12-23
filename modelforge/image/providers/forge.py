@@ -107,8 +107,6 @@ class ForgeImageProvider(ImageGenerationProvider):
     async def generate(self, request: dict[str, Any]) -> dict[str, Any]:
         if request.get("reference_images"):
             raise ProviderError("Forge は参照画像入力に対応していません。")
-        # txt2img は Checkpoint を載せるので、以降の unload は実解放を確認する。
-        self._was_loaded = True
         prompt = str(request.get("positive_prompt", ""))
         # Forge はプロンプト内の <lora:name:weight> で LoRA を適用する。
         for item in request.get("lora_stack") or []:
@@ -139,6 +137,8 @@ class ForgeImageProvider(ImageGenerationProvider):
             payload["override_settings"] = override
         # 同期 HTTP でイベントループを止めない。
         data = await asyncio.to_thread(self._post, "/sdapi/v1/txt2img", payload)
+        # POST が通った時点で Checkpoint が載ったとみなす。失敗時は未ロードのまま。
+        self._was_loaded = True
         images = data.get("images") or []
         if not images:
             raise ProviderError("Forge が画像を返しませんでした。")

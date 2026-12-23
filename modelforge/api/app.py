@@ -497,7 +497,7 @@ def create_app() -> FastAPI:
                 eject_event = await residency.finish(
                     "llm",
                     provider,
-                    owner_token=owner,
+                    owner_token=owner or residency._owner_token,
                 )
             finally:
                 if owner:
@@ -642,7 +642,10 @@ def create_app() -> FastAPI:
                 pass
             finally:
                 try:
-                    await residency.finish("training", owner_token=owner)
+                    await residency.finish(
+                        "training",
+                        owner_token=owner or residency._owner_token,
+                    )
                 finally:
                     if owner:
                         gpu.release("training", owner)

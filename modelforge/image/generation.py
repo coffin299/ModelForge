@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from modelforge.lora.service import LoraService
 from modelforge.prompt.composer import PromptComposer
 from modelforge.prompt.schema import validate_prompt_payload
 from modelforge.threed.inputs import inspect_image
+from modelforge.threed.providers.worker import wait_for_workers
 from modelforge.ui_prefs import (
     IMAGE_MODEL_SUFFIXES,
     looks_like_filesystem_path,
@@ -118,6 +120,9 @@ class GenerationManager:
         job_id = str(request.get("job_id") or new_id("job"))
         if self.db.get_job(job_id) is None:
             self.db.insert_job(job_id, "image", provider_id, request)
+        # 旧 Worker が残っていれば、次モデルを載せる前に死亡を待つ。
+        if not await asyncio.to_thread(wait_for_workers):
+            raise ProviderError("旧 Worker が停止していないため、次のモデルを載せません。")
         # 他役割のモデルを eject してから画像モデルを載せる。
         await self.residency.prepare(
             "image",
@@ -226,24 +231,38 @@ class GenerationManager:
             result["metadata"] = metadata
             return result
         except Exception as exc:
-            # キャンセル済みジョブは failed にしない。
-            status = "cancelled" if self.jobs.is_cancelled(job_id) else "failed"
-            self.db.update_job(job_id, status=status, error_message=str(exc))
+            # キャンセル完了は Worker 停止後に確定する。失敗だけ先に記録する。
+            if not self.jobs.is_cancelled(job_id):
+                self.db.update_job(job_id, status="failed", error_message=str(exc))
             raise
         finally:
+            # Worker が死ぬ前にロックを返すと、次モデルと二重常駐し得る。
+            workers_stopped = await asyncio.to_thread(wait_for_workers)
+            finish_token = owner or self.residency._owner_token
             # 使用後に画像モデルを VRAM から外し、次工程へ渡す。キャンセル時も必ず外す。
             try:
+                if not workers_stopped:
+                    # 次 prepare は halt で拒否する。ロックだけは finally の finish で返す。
+                    self.residency._halt("Worker が停止していないため Scheduler を止めます。")
                 eject_event = await self.residency.finish(
                     "image",
                     provider,
-                    owner_token=owner,
+                    owner_token=finish_token,
                 )
             finally:
-                # 取得できた所有者だけが GPU を解放する。
-                if owner:
+                # Worker が残っている間は GPU 役割を残し、次ジョブを開始させない。
+                if owner and workers_stopped:
                     self.gpu.release("image", owner)
                 self._active_provider = None
                 self._active_job_id = None
+            if self.jobs.is_cancelled(job_id):
+                # 止まっていないのに cancelled と申告しない。
+                self.db.update_job(
+                    job_id,
+                    status="cancelled" if workers_stopped else "cancelling",
+                )
+            if not workers_stopped:
+                raise ProviderError("Worker が停止していないため GPU ロックを解放しません。")
             if result is not None:
                 result["residency"] = {
                     "role": "image",
@@ -270,15 +289,31 @@ class GenerationManager:
 
     async def cancel_active(self, job_id: str) -> dict[str, Any]:
         """実行中ジョブへキャンセルを伝え、Provider 側も止める。"""
-        cancelled = self.jobs.request_cancel(job_id)
+        self.jobs._cancel_flags[job_id] = True
+        task = self.jobs._tasks.get(job_id)
+        if task and not task.done():
+            task.cancel()
         provider = self._active_provider
+        stopped = True
         if provider is not None and self._active_job_id == job_id:
             try:
-                await provider.cancel(job_id)
+                result = await provider.cancel(job_id)
+                # Mock など stopped を返さない Provider は、停止依頼成功を停止済みとみなす。
+                if "stopped" in result:
+                    stopped = bool(result.get("stopped"))
             except Exception:
                 # Provider 側キャンセル失敗でもフラグは残す。
-                pass
-        return cancelled
+                stopped = False
+        if not stopped and self._active_job_id == job_id:
+            self.db.update_job(job_id, status="cancelling")
+            payload = self.db.get_job(job_id) or {"job_id": job_id}
+            payload["status"] = "cancelling"
+            payload["stopped"] = False
+            return payload
+        self.db.update_job(job_id, status="cancelled")
+        payload = self.db.get_job(job_id) or {"job_id": job_id, "status": "cancelled"}
+        payload["stopped"] = True
+        return payload
 
     def _normalize_model_ref(self, value: Any, suffixes: set[str]) -> str | None:
         """パス指定なら実在確認し、名前指定ならそのまま返す。"""

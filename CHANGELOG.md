@@ -52,6 +52,9 @@
 - settle 再検証で遅延した VRAM 解放を誤 halt しないようにする
 - 親死亡後も Worker の子プロセスグループを止め、キャンセル後に GPU ロックを返す
 - 陳腐化した ui_prefs で VAE 更新と checkpoint 未指定生成が止まらないようにする
+- Forge 生成失敗時の誤 halt を防ぐ
+- 3D status 確認中でもキャンセルできるようにし、停止前に cancelled と申告しない
+- Worker 死亡前に GPU ロックを解放しないようにする
 
 ### Changed
 

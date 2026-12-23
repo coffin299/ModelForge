@@ -47,8 +47,8 @@ This guide describes each ModelForge UI item in Japanese and English.
 | 参照画像（6方向） | 正面、斜め、左右、背面、顔の参照を表示します。 | Shows front, three-quarter, side, back, and face references. |
 | 全て確認 | 参照画像を再読み込みします。 | Reloads reference images. |
 | 生成モデル | 画像生成 Provider です。Forge などは起動済み URL に接続します。 | Image provider. Forge and similar tools connect to a URL you start. |
-| Checkpoint | 画像生成モデルのファイルパスです。一覧から選ぶか直接入力し、選択内容を保存します。削除済みパスは空に戻します。 | Image checkpoint file path. Pick from the list or type a path. The selection is saved. Missing saved paths are cleared. |
-| VAE | VAE のファイルパスです。未指定でも構いません。保存失敗時は理由を表示します。 | Optional VAE file path. Save failures show the reason. |
+| Checkpoint | 画像生成モデルのファイルパスです。一覧から選ぶか直接入力し、選択内容を保存します。名前指定は対応拡張子が必須です。削除済みパスや不正値は空に戻します。 | Image checkpoint file path. Pick from the list or type a path. Name-only values must use a supported suffix. The selection is saved. Missing or invalid saved paths are cleared. |
+| VAE | VAE のファイルパスです。未指定でも構いません。名前指定は対応拡張子が必須です。保存失敗時は理由を表示します。 | Optional VAE file path. Name-only values must use a supported suffix. Save failures show the reason. |
 | LLMモデル | GGUF のファイルパスです。名前指定は `.gguf` 必須です。選択内容を保存します。実ロードは起動済み llama.cpp が行います。 | GGUF file path. Name-only values must end with `.gguf`. The selection is saved. The running llama.cpp server loads the model. |
 | 解像度 | 生成画像の幅と高さです。 | Generated image width and height. |
 | サンプラー | 画像生成のサンプラーです。 | Image sampler. |
@@ -60,7 +60,7 @@ This guide describes each ModelForge UI item in Japanese and English.
 | ネガティブプロンプトを自動生成 | Negative Prompt を自動で作ります。 | Builds the negative prompt automatically. |
 | ユーザー指定を最優先 | ユーザー入力を Composer で優先します。 | Keeps user-specified text first. |
 | 画像を生成 | ジョブを開始し、完了まで待ちます。 | Starts a job and waits until it finishes. |
-| 生成をキャンセル | 実行中の画像ジョブを止めます。 | Cancels the running image job. |
+| 生成をキャンセル | 実行中の画像ジョブを止めます。Worker が残っている間は `cancelling` と表示し、止まったときだけ `cancelled` にします。 | Cancels the running image job. While the worker is still running the status stays `cancelling`, and it becomes `cancelled` only after the worker stops. |
 | 複数視点を生成 | 未開始なら新しいセッションを作ります。承認済みなら同じセッションの次方向を生成します。 | Starts a new session, or generates the next view in the same session after approval. |
 | ビューを承認 | 現在の複数視点結果を承認します。 | Approves the current multi-view result. |
 | 承認して次方向を生成 | 現在のビューを承認し、同じセッションで次方向を生成します。 | Approves the current view and generates the next view in the same session. |
@@ -98,7 +98,7 @@ This guide describes each ModelForge UI item in Japanese and English.
 | Front / Left / Right / Back | 承認済みの方向別入力画像パスです。 | Approved per-view input image paths. |
 | 入力を準備して検証 | 元画像を残して複製し、不足を警告します。 | Copies inputs without overwriting originals and warns about problems. |
 | 3Dを生成 | ジョブを開始し、完了まで待ちます。完成扱いは承認後です。 | Starts a 3D job and waits until it finishes. Review is still required. |
-| キャンセル | 実行中の 3D ジョブを止めます。 | Cancels the running 3D job. |
+| キャンセル | 実行中の 3D ジョブを止めます。Worker が残っている間は `cancelling` と表示し、止まったときだけ `cancelled` にします。 | Cancels the running 3D job. While the worker is still running the status stays `cancelling`, and it becomes `cancelled` only after the worker stops. |
 | Blender 実行ファイル | 自動検出できない場合の手動指定です。 | Manual Blender path if auto-detection fails. |
 | 編集モデルを再取り込み | 編集結果を版専用ディレクトリへ複製して登録します。原本は残します。Blender が無い環境では `.blend` を常時拒否します。 | Copies the edit into a versioned folder and keeps the original. Without Blender, `.blend` reimport is always rejected. |
 

@@ -101,7 +101,7 @@ class ThirdGpuHaltTests(unittest.TestCase):
         self.assertEqual(result["vram_check"], "not_loaded")
         self.assertFalse(residency.status()["halted"])
         asyncio.run(residency.prepare("llm"))
-        asyncio.run(residency.finish("llm"))
+        asyncio.run(residency.finish("llm", owner_token=residency._owner_token))
 
     def test_loaded_unchanged_vram_still_halts(self) -> None:
         residency = ModelResidencyController(self.gpu, eject_after_use=True, settle_ms=0)
@@ -156,7 +156,9 @@ class ThirdGpuHaltTests(unittest.TestCase):
 
         provider = Once()
         asyncio.run(residency.prepare("image"))
-        first = asyncio.run(residency.finish("image", provider))
+        first = asyncio.run(
+            residency.finish("image", provider, owner_token=residency._owner_token)
+        )
         second = asyncio.run(residency.finish("image", provider))
         self.assertEqual(calls["count"], 1)
         self.assertEqual(first["ejected"], second["ejected"])
@@ -193,7 +195,7 @@ class ThirdGpuHaltTests(unittest.TestCase):
             # prepare 中は並行 unload しない。
             self.assertTrue(provider.loaded)
             self.assertEqual(provider.unloads, 0)
-            await residency.finish("image", provider)
+            await residency.finish("image", provider, owner_token=residency._owner_token)
             await task
 
         asyncio.run(scenario())

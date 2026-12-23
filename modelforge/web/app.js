@@ -598,6 +598,9 @@ async function waitForImageJob(jobId) {
     if (["completed", "failed", "cancelled"].includes(job.status)) {
       return job;
     }
+    if (job.status === "cancelling") {
+      document.getElementById("progress").textContent = "cancelling";
+    }
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
   throw new Error("画像生成の完了待ちがタイムアウトしました。");
@@ -765,6 +768,9 @@ document.getElementById("generate3dBtn").onclick = async () => {
       job = await api(`/api/threed/jobs/${started.job_id}`);
       document.getElementById("threedProgress").textContent = job.status;
       if (["completed", "failed", "cancelled"].includes(job.status)) break;
+      if (job.status === "cancelling") {
+        document.getElementById("threedProgress").textContent = "cancelling";
+      }
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
     if (job.status !== "completed") {

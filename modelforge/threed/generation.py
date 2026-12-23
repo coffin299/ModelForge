@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from modelforge.threed.export import MeshExporter
 from modelforge.threed.inputs import ThreeDInputProcessor
 from modelforge.threed.meshutil import inspect_mesh
 from modelforge.storage import safe_storage_id
+from modelforge.threed.providers.worker import wait_for_workers
 from modelforge.threed.router import ThreeDProviderRouter
 
 # 指示書の状態遷移。DB には小文字で保存する。
@@ -30,6 +32,7 @@ JOB_STATES = (
     "completed",
     "failed",
     "cancelled",
+    "cancelling",
 )
 
 
@@ -121,9 +124,12 @@ class ThreeDGenerationManager:
         job = self.get_job(job_id)
         request = json.loads(job["input_json"])
         self._update(job_id, status="preprocessing", progress=0.1, started=True)
+        workers_stopped = True
         try:
             prepared = self._prepare_inputs(job, request)
             self._raise_if_cancelled(job_id)
+            if not await asyncio.to_thread(wait_for_workers):
+                raise ProviderError("旧 Worker が停止していないため、次のモデルを載せません。")
             self._update(job_id, status="queued", progress=0.25)
             provider = self.router.create(job["provider_id"])
             # 後続の eject が同じ 3D Provider を外せるように記録する。
@@ -144,6 +150,7 @@ class ThreeDGenerationManager:
             )
             owner = None
             eject_event = None
+            workers_stopped = True
             self._active_provider = provider
             self._active_job_id = job_id
             try:
@@ -157,8 +164,12 @@ class ThreeDGenerationManager:
                 if resident is not None and resident is not provider:
                     await self.residency.adopt("threed", provider)
                 # Worker 型は generate 内で別プロセスとしてモデルを載せる。
-                await provider.load_model({"model_id": job.get("model_id")})
+                await provider.load_model(
+                    {"model_id": job.get("model_id"), "job_id": job_id}
+                )
                 await self.residency.adopt("threed", provider)
+                # status 確認後でも、生成開始前にキャンセルを再確認する。
+                self._raise_if_cancelled(job_id)
                 result = await provider.generate(
                     {
                         "job_id": job_id,
@@ -170,18 +181,29 @@ class ThreeDGenerationManager:
                 # Worker 終了前に使用量ピークを残す。既に落ちていても直前値を使う。
                 self.residency.note_usage("threed")
             finally:
+                # Worker 死亡前にロックを返さない。
+                workers_stopped = await asyncio.to_thread(wait_for_workers)
+                finish_token = owner or self.residency._owner_token
                 # Worker 終了後に常駐記録を外し、次モデル用に VRAM を空ける。
                 try:
+                    if not workers_stopped:
+                        self.residency._halt(
+                            "Worker が停止していないため Scheduler を止めます。"
+                        )
                     eject_event = await self.residency.finish(
                         "threed",
                         provider,
-                        owner_token=owner,
+                        owner_token=finish_token,
                     )
                 finally:
-                    if owner:
+                    if owner and workers_stopped:
                         self.gpu.release("threed", owner)
                     self._active_provider = None
                     self._active_job_id = None
+                if not workers_stopped:
+                    raise ProviderError(
+                        "Worker が停止していないため GPU ロックを解放しません。"
+                    )
             self._raise_if_cancelled(job_id)
             self._update(job_id, status="validating", progress=0.8)
             artifact_ids = self._register_outputs(job, result, output_dir)
@@ -203,8 +225,22 @@ class ThreeDGenerationManager:
             }
             return payload
         except Exception as exc:
-            status = "cancelled" if self._cancel_flags.get(job_id) else "failed"
-            self._update(job_id, status=status, error_message=str(exc), completed=True)
+            if self._cancel_flags.get(job_id):
+                # Worker が残っている間は cancelled と確定しない。
+                status = "cancelled" if workers_stopped else "cancelling"
+                self._update(
+                    job_id,
+                    status=status,
+                    error_message=str(exc),
+                    completed=workers_stopped,
+                )
+            else:
+                self._update(
+                    job_id,
+                    status="failed",
+                    error_message=str(exc),
+                    completed=True,
+                )
             raise
 
     def retry(self, job_id: str) -> dict[str, Any]:
@@ -219,6 +255,10 @@ class ThreeDGenerationManager:
         if job["status"] in {"completed", "failed", "cancelled"}:
             return job
         self._cancel_flags[job_id] = True
+        # 実行中は stopped 確認まで cancelled と確定しない。
+        if self._active_job_id == job_id:
+            self._update(job_id, status="cancelling")
+            return self.get_job(job_id)
         self._update(job_id, status="cancelled", completed=True)
         return self.get_job(job_id)
 
@@ -226,12 +266,25 @@ class ThreeDGenerationManager:
         """キャンセルフラグを立て、実行中 Provider にも停止を依頼する。"""
         cancelled = self.cancel(job_id)
         provider = self._active_provider
+        stopped = False
         if provider is not None and self._active_job_id == job_id:
             try:
-                await provider.cancel(job_id)
+                result = await provider.cancel(job_id)
+                stopped = bool(result.get("stopped"))
             except Exception:
                 # Worker が途中停止できなくても eject 経路は finally で走る。
-                pass
+                stopped = False
+            # 止まっていないのに cancelled と申告しない。
+            if not stopped and self._active_job_id == job_id:
+                payload = self.get_job(job_id)
+                payload["status"] = "cancelling"
+                payload["stopped"] = False
+                return payload
+            self._update(job_id, status="cancelled", completed=True)
+            payload = self.get_job(job_id)
+            payload["stopped"] = True
+            return payload
+        cancelled["stopped"] = True
         return cancelled
 
     def review(self, job_id: str, action: str) -> dict[str, Any]:

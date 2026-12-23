@@ -27,6 +27,9 @@ def attach_process_group(process: subprocess.Popen[str]) -> subprocess.Popen[str
     process._mf_io_lock = threading.Lock()  # type: ignore[attr-defined]
     # キャンセル側は旗だけ立て、待機側が回収する。
     process._mf_cancelled = False  # type: ignore[attr-defined]
+    # グループを抜けた子孫も後から止められるよう、見た PID を残す。
+    process._mf_seen_pids = set()  # type: ignore[attr-defined]
+    _remember_descendants(process)
     return process
 
 
@@ -56,6 +59,8 @@ def kill_process_tree(
     """親と子を terminate し、残れば kill へ昇格する。グループが止まったら True。"""
     group_id = int(getattr(process, "_mf_group_id", None) or _capture_group_id(process))
     parent_alive = process.poll() is None
+    # kill 前に子孫 PID を記録し、setsid で抜けた子も追う。
+    _remember_descendants(process)
     if os.name == "nt":
         # 親が死んでいても、保存 PID と子孫を止める。
         _windows_kill_tree(group_id)
@@ -64,10 +69,12 @@ def kill_process_tree(
                 process.wait(timeout=max(0.1, grace_seconds))
             except subprocess.TimeoutExpired:
                 process.kill()
+        _kill_remembered_pids(process)
         return process_group_stopped(process)
     try:
         # 保存済みグループへ SIGTERM を送る。親死亡後も同じ ID を使う。
         os.killpg(group_id, signal.SIGTERM)
+        _kill_remembered_pids(process, sig=signal.SIGTERM)
     except (ProcessLookupError, PermissionError, OSError):
         if parent_alive:
             process.terminate()
@@ -83,6 +90,7 @@ def kill_process_tree(
     except (ProcessLookupError, PermissionError, OSError):
         if process.poll() is None:
             process.kill()
+    _kill_remembered_pids(process, sig=signal.SIGKILL)
     # 強制終了後もグループが消えるまで短く待つ。
     kill_deadline = time.time() + 1.0
     while time.time() < kill_deadline:
@@ -141,10 +149,15 @@ def process_group_stopped(process: subprocess.Popen[str] | None) -> bool:
     """親と保存済みグループの子が実際に終了しているかを返す。"""
     if process is None:
         return False
+    # 親が生きている間にも子孫 PID を記録し、後から抜けた子を追えるようにする。
+    _remember_descendants(process)
     # 親が生きていればグループも残っている。
     if process.poll() is None:
         return False
     group_id = int(getattr(process, "_mf_group_id", None) or process.pid)
+    # 記録済み子孫が生きていれば、グループを抜けていても未停止。
+    if _alive_remembered_pids(process):
+        return False
     if os.name == "nt":
         # 親死亡後も子孫 PID が残っていれば未停止。
         return not _windows_descendants(group_id)
@@ -286,3 +299,117 @@ def _windows_children_map() -> dict[int, list[int]]:
     finally:
         kernel32.CloseHandle(snapshot)
     return mapping
+
+
+def _remember_descendants(process: subprocess.Popen[str]) -> None:
+    """今見えている子孫 PID をプロセスへ残す。"""
+    seen = getattr(process, "_mf_seen_pids", None)
+    if seen is None:
+        seen = set()
+        process._mf_seen_pids = seen  # type: ignore[attr-defined]
+    root = int(getattr(process, "_mf_group_id", None) or process.pid)
+    seen.add(root)
+    if os.name == "nt":
+        for pid in _windows_descendants(root):
+            seen.add(int(pid))
+        return
+    for pid in _posix_descendants(root):
+        seen.add(int(pid))
+
+
+def _posix_descendants(root_pid: int) -> list[int]:
+    """POSIX で保存 PID を親に持つ子孫を列挙する。"""
+    mapping: dict[int, list[int]] = {}
+    proc = _proc_pid_parents()
+    for pid, parent in proc:
+        mapping.setdefault(parent, []).append(pid)
+    found: list[int] = []
+    stack = list(mapping.get(int(root_pid), []))
+    seen: set[int] = set()
+    while stack:
+        pid = stack.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        found.append(pid)
+        stack.extend(mapping.get(pid, []))
+    return found
+
+
+def _proc_pid_parents() -> list[tuple[int, int]]:
+    """/proc から PID と PPID を読む。無い環境では空。"""
+    rows: list[tuple[int, int]] = []
+    proc_root = "/proc"
+    if not os.path.isdir(proc_root):
+        return rows
+    for name in os.listdir(proc_root):
+        if not name.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc_root, name, "stat"), encoding="utf-8") as handle:
+                stat = handle.read()
+        except OSError:
+            continue
+        # comm に空白があっても PPID は末尾側の決まった位置にある。
+        close = stat.rfind(")")
+        parts = stat[close + 2 :].split()
+        if len(parts) < 2:
+            continue
+        rows.append((int(name), int(parts[1])))
+    return rows
+
+
+def _alive_remembered_pids(process: subprocess.Popen[str]) -> list[int]:
+    """記録済み PID のうち、まだ生きているものを返す。"""
+    alive: list[int] = []
+    for pid in list(getattr(process, "_mf_seen_pids", set()) or []):
+        if _pid_alive(int(pid)):
+            alive.append(int(pid))
+    return alive
+
+
+def _kill_remembered_pids(
+    process: subprocess.Popen[str],
+    sig: int | None = None,
+) -> None:
+    """グループを抜けた記録済み子孫も止める。"""
+    _remember_descendants(process)
+    for pid in _alive_remembered_pids(process):
+        if pid == process.pid and process.poll() is not None:
+            continue
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            continue
+        try:
+            os.kill(pid, sig or signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            continue
+
+
+def _pid_alive(pid: int) -> bool:
+    """指定 PID が生きているかを返す。"""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+            if not handle:
+                return False
+            exit_code = ctypes.c_ulong()
+            ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
+            ctypes.windll.kernel32.CloseHandle(handle)
+            return int(exit_code.value) == 259
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
