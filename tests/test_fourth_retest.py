@@ -407,8 +407,7 @@ class FourthFollowupTests(unittest.TestCase):
             )
         parent_code = (
             "import subprocess, sys, time\n"
-            f"child = subprocess.Popen([sys.executable, '-c', {child_code!r}], "
-            "start_new_session=True)\n"
+            f"child = subprocess.Popen([sys.executable, '-c', {child_code!r}])\n"
             f"open(r'{marker}', 'w', encoding='utf-8').write(str(child.pid))\n"
             "time.sleep(20)\n"
         )

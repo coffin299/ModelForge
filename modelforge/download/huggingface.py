@@ -99,11 +99,30 @@ def format_hf_download_error(
     detail = _safe_error_detail(exc)
     lowered = detail.lower()
     needs_auth = gated or authentication_required
-    # 権限不足や gated は、利用条件同意とトークン設定を案内する。
+    token_set = bool(get_hf_token())
+    page = f"https://huggingface.co/{repository}"
+    # 権限不足や gated は、トークン有無とアクセス権不足を分けて案内する。
     if needs_auth or _looks_like_auth_error(lowered):
+        # トークンはあるのに gated 側で拒否された場合は、再設定ではなく同意を促す。
+        if token_set and _looks_like_missing_access(lowered):
+            return (
+                f"Hugging Face からの取得に失敗しました: {repository}/{filename}。"
+                f" HF_TOKEN は設定済みですが、このアカウントには {repository} へのアクセス権がありません。"
+                f" {page} をトークンと同じ Hugging Face アカウントで開き、利用条件へ同意してください。"
+                " 同意後に再度取得してください。"
+                f" 詳細: {detail}"
+            )
+        # トークンがあるのに 401 なら、値の無効や権限不足を先に疑う。
+        if token_set and _looks_like_invalid_token(lowered):
+            return (
+                f"Hugging Face からの取得に失敗しました: {repository}/{filename}。"
+                " HF_TOKEN は設定済みですが、Hugging Face が認証を拒否しました。"
+                " トークンが有効か、gated モデルを読める権限があるかを確認してください。"
+                f" 詳細: {detail}"
+            )
         return (
             f"Hugging Face からの取得に失敗しました: {repository}/{filename}。"
-            f" https://huggingface.co/{repository} で利用条件に同意し、"
+            f" {page} で利用条件に同意し、"
             " HF_TOKEN または HUGGINGFACE_HUB_TOKEN を設定してください。"
             f" 詳細: {detail}"
         )
@@ -124,6 +143,32 @@ def _looks_like_auth_error(lowered: str) -> bool:
         "authentication",
         "access to model",
         "restricted",
+    )
+    return any(marker in lowered for marker in markers)
+
+
+def _looks_like_missing_access(lowered: str) -> bool:
+    """トークンはあるが、リポジトリへのアクセス権が無い文言かを判定する。"""
+    markers = (
+        "authorized list",
+        "ask for access",
+        "cannot access gated",
+        "gated repo",
+        "403",
+        "forbidden",
+        "access to model",
+        "restricted",
+    )
+    return any(marker in lowered for marker in markers)
+
+
+def _looks_like_invalid_token(lowered: str) -> bool:
+    """トークン自体が拒否された文言かを判定する。"""
+    markers = (
+        "401",
+        "unauthorized",
+        "invalid token",
+        "invalid user token",
     )
     return any(marker in lowered for marker in markers)
 

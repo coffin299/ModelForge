@@ -111,16 +111,27 @@ class EnvApiTests(unittest.TestCase):
         self.assertIn("初回の環境設定", index.text)
         self.assertIn("settingsEnvFields", index.text)
         self.assertIn("downloadHfToken", index.text)
+        self.assertIn("modelforge-env-csrf", index.text)
+        csrf = index.text.split('name="modelforge-env-csrf" content="', 1)[1].split('"', 1)[0]
+        headers = {"X-ModelForge-Env-Csrf": csrf}
         empty = self.client.get("/api/env")
         self.assertEqual(empty.status_code, 200)
         self.assertFalse(empty.json()["hf_token_set"])
-        saved = self.client.put("/api/env", json={"values": {"HF_TOKEN": "api-secret"}})
+        saved = self.client.put(
+            "/api/env",
+            json={"values": {"HF_TOKEN": "api-secret"}},
+            headers=headers,
+        )
         self.assertEqual(saved.status_code, 200)
         self.assertTrue(saved.json()["hf_token_set"])
         self.assertNotIn("api-secret", saved.text)
         loaded = self.client.get("/api/env")
         self.assertNotIn("api-secret", loaded.text)
-        denied = self.client.put("/api/env", json={"values": {"NOT_ALLOWED": "x"}})
+        denied = self.client.put(
+            "/api/env",
+            json={"values": {"NOT_ALLOWED": "x"}},
+            headers=headers,
+        )
         self.assertEqual(denied.status_code, 400)
         setup = self.client.get("/api/setup")
         self.assertTrue(setup.json()["hf_token_set"])

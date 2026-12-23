@@ -17,6 +17,7 @@ const state = {
   results: [],
   setupModels: [],
   envFields: [],
+  apiToken: "",
 };
 
 const VIEW_SLOTS = [
@@ -74,9 +75,19 @@ function ejectAfterUse() {
 }
 
 async function api(path, options = {}) {
+  const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+  const csrf = document.querySelector('meta[name="modelforge-env-csrf"]');
+  // env 更新を画面操作に限定するため、HTML の CSRF 値を付ける。
+  if (csrf && csrf.content) headers["X-ModelForge-Env-Csrf"] = csrf.content;
+  const token = state.apiToken || sessionStorage.getItem("modelforgeApiToken") || "";
+  // API トークン保存後は、同じ画面から認証ヘッダを付ける。
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+    headers["X-ModelForge-Token"] = token;
+  }
   const response = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
     ...options,
+    headers,
   });
   const data = await response.json();
   if (!response.ok) {
@@ -450,14 +461,24 @@ async function renderDownloadList() {
   state.setupModels = setup.models || [];
   const list = document.getElementById("downloadList");
   const settings = document.getElementById("settingsModels");
-  const html = (setup.models || []).map((model) => `
+  const html = (setup.models || []).map((model) => {
+    const gatedLink = model.url
+      ? ` <a href="${escapeHtml(model.url)}" target="_blank" rel="noreferrer">Hugging Face のモデルページ</a>`
+      : "";
+    // gated はトークンだけでは足りず、同じアカウントでの利用条件同意が必要。
+    const gatedHint = model.gated
+      ? `<div class="muted">gated: トークンと同じ Hugging Face アカウントで利用条件へ同意してください。${gatedLink}</div>`
+      : "";
+    return `
     <label class="card" style="display:block;margin-bottom:8px">
-      <input type="checkbox" class="download-model" value="${model.id}" ${model.ready ? "" : "checked"}>
-      <strong>${model.name}</strong>
-      <div class="muted">${model.ready ? "取得済み" : "未取得"} / ${model.license.name}</div>
-      <div class="muted">${(model.license.notes || []).join(" / ")}</div>
+      <input type="checkbox" class="download-model" value="${escapeHtml(model.id)}" ${model.ready ? "" : "checked"}>
+      <strong>${escapeHtml(model.name)}</strong>
+      <div class="muted">${model.ready ? "取得済み" : "未取得"} / ${escapeHtml(model.license.name)}</div>
+      <div class="muted">${(model.license.notes || []).map((note) => escapeHtml(note)).join(" / ")}</div>
+      ${gatedHint}
     </label>
-  `).join("");
+  `;
+  }).join("");
   list.innerHTML = html || "<p>登録モデルはありません。</p>";
   settings.innerHTML = html || "<p>登録モデルはありません。</p>";
   return setup;
@@ -510,10 +531,16 @@ function collectEnvValues(containerId) {
 }
 
 async function saveEnvFrom(containerId, statusId) {
+  const values = collectEnvValues(containerId);
   const saved = await api("/api/env", {
     method: "PUT",
-    body: JSON.stringify({ values: collectEnvValues(containerId) }),
+    body: JSON.stringify({ values }),
   });
+  // 新しい API トークンは直後のリクエストから使う。
+  if (values.MODELFORGE_API_TOKEN) {
+    state.apiToken = values.MODELFORGE_API_TOKEN;
+    sessionStorage.setItem("modelforgeApiToken", values.MODELFORGE_API_TOKEN);
+  }
   state.envFields = saved.fields || [];
   const status = document.getElementById(statusId);
   if (status) {

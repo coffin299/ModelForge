@@ -87,11 +87,11 @@ This guide describes each ModelForge UI item in Japanese and English.
 | --- | --- | --- |
 | 初回の環境設定 | 初回起動時に `HF_TOKEN` など必要な環境変数を入力します。あとから設定画面でも変更できます。 | On first launch, enter needed environment variables such as `HF_TOKEN`. You can change them later in Settings. |
 | HF_TOKEN | gated モデル取得用です。保存後は設定済みとだけ表示し、値は再表示しません。 | Used for gated model downloads. After saving, the UI only shows that it is set. |
-| 環境変数を保存 | 許可したキーだけを `.env` へ書き、同じプロセスへ反映します。 | Writes only allowed keys to `.env` and applies them to the current process. |
+| 環境変数を保存 | 許可したキーだけを `.env` へ書き、同じプロセスへ反映します。API Token は保存後すぐに認証へ使い、消去には現在のトークンが必要です。 | Writes only allowed keys to `.env` and applies them to the current process. The API token is used immediately after save, and clearing it requires the current token. |
 | モデルダウンロード | 環境設定のあと、または設定画面から開きます。 | Opens after first-launch environment setup, or from Settings. |
 | ライセンス同意 | 確認なしでは取得しません。 | Download does not start without license confirmation. |
 | enabled: false の許可 | 仮登録モデルの取得を許可します。画面のチェックが API へ送られます。 | Allows downloading placeholder registry models. The checkbox is sent to the API. |
-| gated / HF_TOKEN | Stable Fast 3D など gated モデルは、Hugging Face 上の同意と `HF_TOKEN` が必要です。 | Gated models such as Stable Fast 3D need Hugging Face access approval and `HF_TOKEN`. |
+| gated / HF_TOKEN | Stable Fast 3D など gated モデルは、`HF_TOKEN` に加えて、同じ Hugging Face アカウントでモデルページの利用条件へ同意する必要があります。トークン設定済みでもアクセス権が無いと 403 になります。 | Gated models such as Stable Fast 3D need `HF_TOKEN` and access approval on the model page with the same Hugging Face account. A saved token still fails with 403 until access is granted. |
 | あとで行う | 初回画面を閉じ、後から手動取得できます。 | Closes the first-launch dialog so you can download later. |
 | ダウンロード進捗 | 取得中のファイル名、容量、全体の進み具合をバーで表示します。 | Shows the current file, size, and overall download progress on a bar. |
 
@@ -105,7 +105,7 @@ This guide describes each ModelForge UI item in Japanese and English.
 | 3Dを生成 | ジョブを開始し、完了まで待ちます。完成扱いは承認後です。進行状況はプログレスバーで表示します。 | Starts a 3D job and waits until it finishes. Review is still required. Progress is shown on a bar. |
 | キャンセル | 実行中の 3D ジョブを止めます。Worker が残っている間は `cancelling` と表示し、止まったときだけ `cancelled` にします。 | Cancels the running 3D job. While the worker is still running the status stays `cancelling`, and it becomes `cancelled` only after the worker stops. |
 | Blender 実行ファイル | 自動検出できない場合の手動指定です。 | Manual Blender path if auto-detection fails. |
-| 編集モデルを再取り込み | 編集結果を版専用ディレクトリへ複製して登録します。原本は残します。Blender が無い環境では `.blend` を常時拒否します。 | Copies the edit into a versioned folder and keeps the original. Without Blender, `.blend` reimport is always rejected. |
+| 編集モデルを再取り込み | 編集結果を版専用ディレクトリへ複製して登録します。原本は残します。Blender が無い環境では、正常な `.blend` も常時拒否します。 | Copies the edit into a versioned folder and keeps the original. Without Blender, even a valid `.blend` is always rejected. |
 
 ## LoRA / 学習
 

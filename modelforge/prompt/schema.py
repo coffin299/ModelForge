@@ -63,6 +63,10 @@ def validate_prompt_payload(payload: Any) -> dict[str, Any]:
         raise PromptError(f"LLM 出力に不足キーがあります: {', '.join(missing)}")
     _validate_identity(payload["character_identity"])
     _validate_settings(payload["global_generation_settings"])
+    _reject_blank_identity_and_settings(
+        payload["character_identity"],
+        payload["global_generation_settings"],
+    )
     _validate_views(payload["views"])
     for key in TOP_LIST_KEYS:
         if not isinstance(payload[key], list):
@@ -85,6 +89,11 @@ def _validate_identity(identity: Any) -> None:
     for key in IDENTITY_LIST_KEYS:
         if not isinstance(identity[key], list):
             raise PromptError(f"character_identity.{key} は配列である必要があります。")
+        # accessories などに数値を入れさせない。
+        if any(not isinstance(item, str) for item in identity[key]):
+            raise PromptError(
+                f"character_identity.{key} の要素は文字列である必要があります。"
+            )
     for key in IDENTITY_KEYS:
         if key in IDENTITY_LIST_KEYS:
             continue
@@ -103,6 +112,11 @@ def _validate_settings(settings: Any) -> None:
         )
     if not isinstance(settings["consistency_rules"], list):
         raise PromptError("consistency_rules は配列である必要があります。")
+    if any(
+        not isinstance(item, str) or not item.strip()
+        for item in settings["consistency_rules"]
+    ):
+        raise PromptError("consistency_rules の要素は空でない文字列である必要があります。")
     for key in SETTINGS_KEYS:
         if key == "consistency_rules":
             continue
@@ -110,6 +124,26 @@ def _validate_settings(settings: Any) -> None:
             raise PromptError(
                 f"global_generation_settings.{key} は文字列である必要があります。"
             )
+
+
+def _reject_blank_identity_and_settings(
+    identity: dict[str, Any],
+    settings: dict[str, Any],
+) -> None:
+    """identity と settings がすべて空の payload を拒否する。"""
+    # 一部 unknown の空欄は許し、全体が空の穴埋めだけ拒否する。
+    identity_blank = all(
+        not str(identity.get(key) or "").strip()
+        for key in IDENTITY_KEYS
+        if key not in IDENTITY_LIST_KEYS
+    )
+    settings_blank = all(
+        not str(settings.get(key) or "").strip()
+        for key in SETTINGS_KEYS
+        if key != "consistency_rules"
+    )
+    if identity_blank and settings_blank:
+        raise PromptError("character_identity と global_generation_settings が空です。")
 
 
 def _validate_views(views: Any) -> None:

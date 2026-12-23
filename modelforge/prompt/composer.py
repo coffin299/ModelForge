@@ -69,7 +69,11 @@ class PromptComposer:
         llm_negative = negative_for_view(llm_payload, view_id) if llm_payload else ""
         if auto_negative and llm_negative:
             negative_parts.append(llm_negative)
-        negative = _dedupe_prompt(", ".join(item for item in negative_parts if item))
+        negative = _drop_conflicts(
+            _dedupe_prompt(", ".join(item for item in negative_parts if item)),
+            identity_lock,
+            negative=True,
+        )
 
         return {
             "positive_prompt": positive,
@@ -110,6 +114,7 @@ _HAIR_COLORS = (
     "cyan",
     "orange",
     "crimson",
+    "azure",
     "navy",
     "violet",
     "lavender",
@@ -119,25 +124,59 @@ _HAIR_COLORS = (
 )
 _EYE_COLORS = _HAIR_COLORS + ("amber",)
 _OUTFIT_HINTS = ("coat", "dress", "shirt", "armor", "robe", "jacket", "uniform")
+_HAIR_HINTS = ("hair", "髪")
+_EYE_HINTS = ("eye", "瞳", "目")
+_HAIRSTYLE_HINTS = ("long hair", "short hair", "ponytail", "twintail", "bob cut", "ロング", "ショート")
+_BODY_HINTS = ("muscular", "slim", "petite", "tall", "short body", "筋肉", "長身")
+_JA_COLOR_MAP = {
+    "青": "blue",
+    "赤い": "red",
+    "赤": "red",
+    "銀": "silver",
+    "黒": "black",
+    "白": "white",
+    "金": "gold",
+    "茶": "brown",
+    "桃": "pink",
+    "緑": "green",
+    "紫": "purple",
+}
 
 
-def _drop_conflicts(text: str, identity_lock: dict[str, Any]) -> str:
+def _drop_conflicts(
+    text: str,
+    identity_lock: dict[str, Any],
+    *,
+    negative: bool = False,
+) -> str:
     """Lock と矛盾する髪色・目色の句を下位テキストから除く。"""
     if not text:
         return ""
     kept: list[str] = []
     hair = str(identity_lock.get("hair_color") or "").lower()
     eyes = str(identity_lock.get("eye_color") or "").lower()
+    hairstyle = str(identity_lock.get("hairstyle") or "").lower()
+    body = str(identity_lock.get("body") or "").lower()
+    accessories = identity_lock.get("accessories") or []
+    accessory_text = " ".join(str(item).lower() for item in accessories if str(item).strip())
     for raw in text.split(","):
         item = raw.strip()
         if not item:
             continue
         lowered = item.lower()
+        normalized = _normalize_color_phrase(lowered)
+        hair_hit = any(hint in lowered or hint in item for hint in _HAIR_HINTS)
+        eye_hit = any(hint in lowered or hint in item for hint in _EYE_HINTS)
         # 髪色 Lock があるとき、別色の hair 句は採用しない。
-        if hair and "hair" in lowered and _conflicts_with_lock(lowered, hair, _HAIR_COLORS):
+        if hair and hair_hit and _conflicts_with_lock(normalized, hair, _HAIR_COLORS):
             continue
         # 目色 Lock があるとき、別色の eye 句は採用しない。
-        if eyes and "eye" in lowered and _conflicts_with_lock(lowered, eyes, _EYE_COLORS):
+        if eyes and eye_hit and _conflicts_with_lock(normalized, eyes, _EYE_COLORS):
+            continue
+        # negative では Lock 自体を打ち消す句を残さない。
+        if negative and hair and hair_hit and hair in normalized:
+            continue
+        if negative and eyes and eye_hit and eyes in normalized:
             continue
         outfit = str(identity_lock.get("outfit") or "").lower()
         # 衣装 Lock と違う服の句は採用しない。
@@ -146,8 +185,28 @@ def _drop_conflicts(text: str, identity_lock: dict[str, Any]) -> str:
                 token and token in lowered for token in outfit.split()
             ):
                 continue
+        # 髪型 Lock と違う髪型句は採用しない。
+        if hairstyle and any(hint in lowered for hint in _HAIRSTYLE_HINTS):
+            if hairstyle not in lowered:
+                continue
+        # 体型 Lock と違う body 句は採用しない。
+        if body and any(hint in lowered for hint in _BODY_HINTS):
+            if body not in lowered:
+                continue
+        # アクセサリ Lock があるとき、別アクセサリ句は採用しない。
+        if accessory_text and "accessory" in lowered and accessory_text not in lowered:
+            continue
         kept.append(item)
     return ", ".join(kept)
+
+
+def _normalize_color_phrase(phrase: str) -> str:
+    """日本語の色語を英語色名へ寄せる。"""
+    normalized = phrase
+    for ja, en in _JA_COLOR_MAP.items():
+        if ja in phrase:
+            normalized = f"{normalized} {en}"
+    return normalized
 
 
 def _conflicts_with_lock(phrase: str, locked: str, colors: tuple[str, ...]) -> bool:

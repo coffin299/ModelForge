@@ -11,7 +11,7 @@ from modelforge.blender.discover import discover_blender
 from modelforge.blender.launcher import run_blender_script
 from modelforge.config import AppConfig
 from modelforge.errors import ThreeDError
-from modelforge.threed.meshutil import inspect_mesh
+from modelforge.threed.meshutil import inspect_mesh, resolve_gltf_uri
 
 # Export で受け付ける形式。
 ALLOWED_EXPORT_FORMATS = {"fbx", "glb", "gltf", "obj"}
@@ -70,6 +70,9 @@ class MeshExporter:
             else:
                 self._convert(source_path, dest, suffix, merged)
             stats = inspect_mesh(dest)
+            # 宣言と実体が食い違う結果は、Blender があっても成功扱いにしない。
+            if _mesh_stats_untrusted(stats):
+                raise ThreeDError("Export 結果のメッシュ実体が宣言と一致しません。")
             if not stats.get("has_mesh") or not stats.get("vertex_count"):
                 stats = self._verify_with_blender(dest, stats)
             if not stats.get("has_mesh") or not stats.get("vertex_count"):
@@ -107,7 +110,7 @@ class MeshExporter:
                 uri = str(item.get("uri") or "")
                 if not uri or uri.startswith("data:"):
                     continue
-                source_ref = (source_path.parent / uri).resolve()
+                source_ref = resolve_gltf_uri(source_path.parent, uri)
                 if not source_ref.is_file():
                     raise ThreeDError(f"glTF の外部参照がありません: {uri}")
                 target_name = Path(uri).name
@@ -224,3 +227,17 @@ class MeshExporter:
             text = mesh_path.read_bytes()[:64]
             if not text:
                 raise ThreeDError("Export した FBX が空です。")
+
+
+def _mesh_stats_untrusted(stats: dict[str, Any]) -> bool:
+    """宣言と実体の不一致警告があるかを返す。"""
+    markers = (
+        "一致しません",
+        "不正です",
+        "許可範囲外",
+    )
+    for item in stats.get("warnings") or []:
+        # 申告値を信用できない警告があれば、後段の Blender 確認へ進まない。
+        if any(marker in str(item) for marker in markers):
+            return True
+    return False

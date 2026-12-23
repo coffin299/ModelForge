@@ -86,6 +86,8 @@ def registry_payload(config: AppConfig) -> list[dict[str, Any]]:
                 "status": model.status,
                 "gated": model.download.gated,
                 "authentication_required": model.download.authentication_required,
+                # 画面から gated モデルページへ誘導するため、公式 URL を渡す。
+                "url": str(model.source.get("url") or ""),
                 "license": {
                     "identifier": model.license.identifier,
                     "name": model.license.name,

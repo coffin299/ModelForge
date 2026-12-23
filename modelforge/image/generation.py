@@ -185,6 +185,12 @@ class GenerationManager:
                 raise ProviderError("VAE を適用できない Provider です。")
             if request.get("reference_images") and not capabilities.get("reference_images"):
                 raise ProviderError("参照画像を適用できない Provider です。")
+            # img2img 非対応なら init_image / denoise を黙殺しない。
+            wants_img2img = bool(request.get("init_image")) or (
+                request.get("denoise") is not None
+            )
+            if wants_img2img and not capabilities.get("img2img"):
+                raise ProviderError("img2img を適用できない Provider です。")
             result = await provider.generate(generate_request)
             # 生成直後の使用量をピークとして残し、eject 判定に使う。
             self.residency.note_usage("image")
@@ -197,11 +203,12 @@ class GenerationManager:
                 info = inspect_image(Path(image_path))
                 if not info.get("ok"):
                     raise ProviderError("生成画像が壊れているか、途中で切れています。")
-            result_id = new_id("result")
             applied = (
                 bool(image_path)
                 and result.get("status") == "completed"
             )
+            # 完了して画像が確定したときだけ result_id を発行する。
+            result_id = new_id("result") if applied else None
             metadata = {
                 "provider_id": provider_id,
                 "checkpoint": request.get("checkpoint"),
@@ -218,7 +225,7 @@ class GenerationManager:
                 "negative_prompt": generate_request["negative_prompt"],
                 "warnings": composed["warnings"] + prepared_loras["warnings"],
             }
-            if result.get("image_path"):
+            if result.get("image_path") and result_id:
                 self.db.execute(
                     """
                     INSERT INTO generation_results (
@@ -235,7 +242,8 @@ class GenerationManager:
                     ),
                 )
             self.db.update_job(job_id, status=result.get("status", "completed"), progress=1.0)
-            result["result_id"] = result_id
+            if result_id:
+                result["result_id"] = result_id
             result["metadata"] = metadata
         except asyncio.CancelledError:
             # タスク割り込みでも失敗扱いにせず、後始末へ進む。

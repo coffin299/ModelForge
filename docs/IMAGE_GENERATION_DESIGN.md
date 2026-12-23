@@ -146,9 +146,9 @@ py -3.11 -m modelforge serve
 
 `start.bat` と `serve` は Python 3.11 を要求する。`start.bat` は `py -3.11` で `.venv` を用意し、3.11 以外の `.venv` は削除せず退避する。依存が揃っていれば pip を省略する。`serve` 自体は仮想環境を作らない。画像ジョブの二重キャンセルでも finish と GPU ロック解放を最後まで行う。
 
-既定 URL は `http://127.0.0.1:8765`。初期画像生成 Provider は mock。初回起動では環境設定画面を出し、`HF_TOKEN` などを `.env` へ保存できる。秘密値は API 応答へ含めない。
+既定 URL は `http://127.0.0.1:8765`。初期画像生成 Provider は mock。初回起動では環境設定画面を出し、`HF_TOKEN` などを `.env` へ保存できる。`PUT /api/env` は画面の CSRF か現在の API トークンが無いと拒否する。実行ファイルパスは絶対パス・実在・許可した名前または拡張子を確認する。`MODELFORGE_API_TOKEN` は保存直後から認証へ使い、無認証では消去できない。URL 資格情報は応答で伏せ、`.env` は所有者だけが読める権限で書き、固定名 `.env.tmp` は使わない。秘密値は API 応答へ含めない。gated モデルはトークン設定後も、同じ Hugging Face アカウントで利用条件へ同意していないと取得できない。未対応の `init_image` / `denoise` は黙殺せず拒否する。画像が確定していない submitted 結果へ `result_id` は発行しない。
 
 既定のループバック待ち受けはローカル専用で、トークン未設定の外部公開はしない。`--host 0.0.0.0` などループバック以外で待ち受ける場合は `MODELFORGE_API_TOKEN` が必要。トークン設定時は `/api/` と `/docs` に `Authorization: Bearer` または `X-ModelForge-Token` が必要。比較は定数時間で行う。モデルスキャンは `models` / `loras` / `llm` 配下だけを許可し、解決後にルート外へ出るシンボリックリンクは数えない。`.env*`、`.envrc`、`id_rsa`、`credentials.json` は読み込み拒否する。
 
-画像生成は `/api/image/jobs` で開始し、job_id を返してからキャンセルできるようにする。学習は queued で返し、終了時に `finish("training")` で GPU ロックを返す。複数視点は承認後に同じセッションで次方向を生成する。承認済み結果の `image_path` が空なら参照画像として渡さない。
+画像生成は `/api/image/jobs` で開始し、job_id を返してからキャンセルできるようにする。Worker の setsid 子孫は、起動後に見えた PID を記録して残存確認する。記録前に親が死に二重 fork した子孫は追跡できないことがあり、その場合の完全停止は保証しない。学習は queued で返し、終了時に `finish("training")` で GPU ロックを返す。複数視点は承認後に同じセッションで次方向を生成する。承認済み結果の `image_path` が空なら参照画像として渡さない。
 

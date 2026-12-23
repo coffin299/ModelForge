@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from modelforge.auth import get_hf_token
 from modelforge.config import AppConfig
@@ -137,10 +139,42 @@ ENV_FIELDS: tuple[dict[str, Any], ...] = (
         "label": "API Token",
         "secret": True,
         "first_launch": False,
-        "restart_required": True,
-        "help": "ループバック以外で待ち受けるときに使います。反映には再起動が必要です。",
+        "restart_required": False,
+        "help": "保存後すぐに API 認証へ反映します。消去には現在のトークンが必要です。",
     },
 )
+
+# 実行ファイルや Worker ルート。無検証の任意パスは受けない。
+_PATH_RULES: dict[str, dict[str, Any]] = {
+    "MODELFORGE_BLENDER_PATH": {
+        "kind": "file",
+        "names": {"blender", "blender.exe"},
+        "suffixes": {".exe"},
+    },
+    "MODELFORGE_LORA_TRAINER": {
+        "kind": "file",
+        "names": set(),
+        "suffixes": {".py", ".exe", ".bat", ".cmd"},
+    },
+    "MODELFORGE_HUNYUAN3D_PYTHON": {
+        "kind": "file",
+        "names": {"python", "python.exe", "python3", "python3.exe", "python3.11", "python3.11.exe"},
+        "suffixes": {".exe"},
+    },
+    "MODELFORGE_SF3D_PYTHON": {
+        "kind": "file",
+        "names": {"python", "python.exe", "python3", "python3.exe", "python3.11", "python3.11.exe"},
+        "suffixes": {".exe"},
+    },
+    "MODELFORGE_HUNYUAN3D_ROOT": {"kind": "dir"},
+    "MODELFORGE_SF3D_ROOT": {"kind": "dir"},
+}
+_URL_KEYS = {
+    "MODELFORGE_FORGE_URL",
+    "MODELFORGE_COMFYUI_URL",
+    "MODELFORGE_LLM_BASE_URL",
+    "MODELFORGE_LLM_UNLOAD_URL",
+}
 
 _FIELD_MAP = {item["key"]: item for item in ENV_FIELDS}
 
@@ -200,7 +234,7 @@ def public_env_status(config: AppConfig) -> dict[str, Any]:
             "help": spec["help"],
             "set": bool(current),
             # 秘密値は返さず、非秘密だけ現在値を出す。
-            "value": "" if spec["secret"] else current,
+            "value": "" if spec["secret"] else _public_value(spec["key"], current),
         }
         fields.append(item)
     return {
@@ -217,7 +251,70 @@ def _validate_value(key: str, value: str) -> str:
     # 改行があると .env の行が壊れる。
     if any(char in text for char in ("\n", "\r", "\0")):
         raise ConfigError(f"{key} に改行は使えません。")
+    # 実行パス系は実在と拡張子を確認する。
+    if text and key in _PATH_RULES:
+        _validate_path_value(key, text)
     return text
+
+
+def _validate_path_value(key: str, value: str) -> None:
+    """実行ファイルや Worker ルートが安全に使える実体かを確認する。"""
+    path = Path(value)
+    rule = _PATH_RULES[key]
+    # 相対パスや存在しないパスは後段実行に使わない。
+    if not path.is_absolute():
+        raise ConfigError(f"{key} は絶対パスで指定してください。")
+    resolved = path.resolve()
+    if rule.get("kind") == "dir":
+        # Worker ルートは実在ディレクトリだけを許可する。
+        if not resolved.is_dir():
+            raise ConfigError(f"{key} のディレクトリが見つかりません。")
+        return
+    # 実行ファイルは実在する通常ファイルに限る。
+    if not resolved.is_file():
+        raise ConfigError(f"{key} の実行ファイルが見つかりません。")
+    name = resolved.name.lower()
+    suffix = resolved.suffix.lower()
+    allowed_names = {item.lower() for item in rule.get("names") or set()}
+    allowed_suffixes = {item.lower() for item in rule.get("suffixes") or set()}
+    # 名前制限があるキーは、その名前以外の .exe も拒否する。
+    if allowed_names:
+        if name in allowed_names:
+            return
+        raise ConfigError(f"{key} に使えない実行ファイルです。")
+    # 学習 Worker は名前が一定でないので、許可拡張子だけを見る。
+    if allowed_suffixes and suffix in allowed_suffixes:
+        return
+    raise ConfigError(f"{key} に使えない実行ファイルです。")
+
+
+def _public_value(key: str, value: str) -> str:
+    """画面へ返す非秘密値。URL の資格情報は伏せる。"""
+    # URL 以外はそのまま返す。
+    if key not in _URL_KEYS or not value:
+        return value
+    return mask_url_credentials(value)
+
+
+def mask_url_credentials(value: str) -> str:
+    """URL に埋め込まれた user:pass を伏せる。"""
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return value
+    # 資格情報が無ければ原文を返す。
+    if parsed.username is None and parsed.password is None:
+        return value
+    host = parsed.hostname or ""
+    # IPv6 は角括弧を戻す。
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    user = parsed.username or ""
+    auth = f"{user}:***" if user or parsed.password else ""
+    netloc = f"{auth}@{host}" if auth else host
+    if parsed.port:
+        netloc = f"{netloc}:{parsed.port}"
+    return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
 
 
 def _format_assignment(key: str, value: str) -> str:
@@ -258,6 +355,9 @@ def save_env_settings(
         return public_env_status(config)
     path = env_file_path(config)
     path.parent.mkdir(parents=True, exist_ok=True)
+    # 既存 .env が symlink ならリンク先を書き換えない。
+    if path.exists() and path.is_symlink():
+        raise ConfigError(".env がシンボリックリンクのため保存できません。")
     original = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
     seen: set[str] = set()
     rewritten: list[str] = []
@@ -279,10 +379,7 @@ def save_env_settings(
         if key not in seen:
             rewritten.append(_format_assignment(key, value))
     payload = "\n".join(rewritten).rstrip() + "\n"
-    temp_path = path.with_name(path.name + ".tmp")
-    # 途中失敗で既存 .env を壊さない。
-    temp_path.write_text(payload, encoding="utf-8")
-    temp_path.replace(path)
+    _atomic_write_env(path, payload)
     for key, value in updates.items():
         # 保存直後からダウンロードや Provider 接続へ反映する。
         if value:
@@ -290,3 +387,44 @@ def save_env_settings(
         else:
             os.environ.pop(key, None)
     return public_env_status(config)
+
+
+def current_api_token() -> str:
+    """今このプロセスで有効な API トークンを返す。"""
+    return os.environ.get("MODELFORGE_API_TOKEN", "").strip()
+
+
+def _atomic_write_env(path: Path, payload: str) -> None:
+    """symlink を踏まず、所有者だけが読める .env へ原子的に書く。"""
+    fd = -1
+    temp_path: Path | None = None
+    try:
+        # 固定名 .env.tmp だと既存 symlink を辿るので、一時名を毎回作る。
+        fd, raw_temp = tempfile.mkstemp(
+            prefix=".env.",
+            suffix=".tmp",
+            dir=str(path.parent),
+        )
+        temp_path = Path(raw_temp)
+        # 作成直後に symlink なら書き込まない。
+        if temp_path.is_symlink():
+            raise ConfigError(".env の一時ファイルがシンボリックリンクです。")
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            handle.write(payload)
+        # 置換前に .env 本体が差し替わっていないか再確認する。
+        if path.exists() and path.is_symlink():
+            raise ConfigError(".env がシンボリックリンクのため保存できません。")
+        temp_path.replace(path)
+        temp_path = None
+        try:
+            # 秘密値を含むので所有者以外の読取を外す。Windows では効果が限定的。
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        # 失敗時の一時ファイルは残さない。
+        if temp_path is not None and temp_path.exists() and not temp_path.is_symlink():
+            temp_path.unlink(missing_ok=True)

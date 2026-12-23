@@ -65,6 +65,7 @@ py -3.11 -m modelforge download hunyuan3d-2mv --accept-license --allow-disabled
   - Hugging Face 上で gated
   - 取得前に https://huggingface.co/stabilityai/stable-fast-3d で利用条件へ同意する
   - `HF_TOKEN` または `HUGGINGFACE_HUB_TOKEN` を設定する
+  - トークンが有効でも、同じアカウントが authorized list に入っていないと 403 になる
 
 ```bat
 py -3.11 -m modelforge info stable-fast-3d

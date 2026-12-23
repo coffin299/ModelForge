@@ -29,6 +29,8 @@ def attach_process_group(process: subprocess.Popen[str]) -> subprocess.Popen[str
     process._mf_cancelled = False  # type: ignore[attr-defined]
     # グループを抜けた子孫も後から止められるよう、見た PID を残す。
     process._mf_seen_pids = set()  # type: ignore[attr-defined]
+    # Linux では親死亡後の孤児を自分へ付け替え、後から辿れるようにする。
+    _enable_child_subreaper()
     _remember_descendants(process)
     # 親死亡や setsid の前に子孫 PID を拾い続ける。
     _start_descendant_watcher(process)
@@ -320,7 +322,7 @@ def _start_descendant_watcher(process: subprocess.Popen[str]) -> None:
                 idle_rounds = 0
             else:
                 idle_rounds += 1
-            time.sleep(0.05)
+            time.sleep(0.01)
 
     watcher = threading.Thread(target=_watch, daemon=True)
     watcher.start()
@@ -340,6 +342,12 @@ def _remember_descendants(process: subprocess.Popen[str]) -> None:
         return
     for pid in _posix_descendants(root):
         seen.add(int(pid))
+    # setsid 前なら、同じプロセスグループの PID も残す。
+    for pid in _posix_group_members(root):
+        seen.add(int(pid))
+    # 同じセッションの PID も、setsid 前に残す。
+    for pid in _posix_session_members(root):
+        seen.add(int(pid))
 
 
 def _posix_descendants(root_pid: int) -> list[int]:
@@ -358,6 +366,64 @@ def _posix_descendants(root_pid: int) -> list[int]:
         seen.add(pid)
         found.append(pid)
         stack.extend(mapping.get(pid, []))
+    return found
+
+
+def _enable_child_subreaper() -> None:
+    """Linux で孤児プロセスの付け替え先を自分にする。"""
+    if os.name == "nt" or not hasattr(os, "getpid"):
+        return
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        # PR_SET_CHILD_SUBREAPER = 36。失敗しても追跡不能時は stopped を断言しない。
+        libc.prctl(36, 1, 0, 0, 0)
+    except (AttributeError, OSError, ValueError):
+        return
+
+
+def _posix_group_members(group_id: int) -> list[int]:
+    """POSIX で指定プロセスグループに属する PID を返す。"""
+    found: list[int] = []
+    proc_root = "/proc"
+    if not os.path.isdir(proc_root):
+        return found
+    for name in os.listdir(proc_root):
+        if not name.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc_root, name, "stat"), encoding="utf-8") as handle:
+                stat = handle.read()
+        except OSError:
+            continue
+        close = stat.rfind(")")
+        parts = stat[close + 2 :].split()
+        # state, ppid, pgrp の順。pgrp が一致すれば同じグループ。
+        if len(parts) >= 3 and int(parts[2]) == int(group_id):
+            found.append(int(name))
+    return found
+
+
+def _posix_session_members(session_id: int) -> list[int]:
+    """POSIX で指定セッションに属する PID を返す。"""
+    found: list[int] = []
+    proc_root = "/proc"
+    if not os.path.isdir(proc_root):
+        return found
+    for name in os.listdir(proc_root):
+        if not name.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc_root, name, "stat"), encoding="utf-8") as handle:
+                stat = handle.read()
+        except OSError:
+            continue
+        close = stat.rfind(")")
+        parts = stat[close + 2 :].split()
+        # state, ppid, pgrp, session の順。session が一致すれば同じセッション。
+        if len(parts) >= 4 and int(parts[3]) == int(session_id):
+            found.append(int(name))
     return found
 
 

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -240,9 +242,9 @@ class FifthFollowupTests(unittest.TestCase):
             )
         parent_code = (
             "import subprocess, sys, time\n"
-            f"child = subprocess.Popen([sys.executable, '-c', {child_code!r}], "
-            "start_new_session=True)\n"
+            f"child = subprocess.Popen([sys.executable, '-c', {child_code!r}])\n"
             f"open(r'{marker}', 'w', encoding='utf-8').write(str(child.pid))\n"
+            "time.sleep(0.3)\n"
         )
         process = subprocess.Popen(
             [sys.executable, "-c", parent_code],
@@ -399,6 +401,65 @@ class FifthStartBatTests(unittest.TestCase):
         self.assertIn("pip.__file__", text)
         self.assertIn(r"%VENV_DIR%\Scripts\python.exe", text)
         self.assertIn("-m pip install -r requirements.txt", text)
+        # 遅延展開の閉じ忘れは、部分文字列一致だけでは見逃す。
+        self.assertNotRegex(text, r"![A-Za-z_][A-Za-z0-9_]*%")
+        self.assertIn("EnableDelayedExpansion", text)
+        backup_lines = [
+            line.strip()
+            for line in text.splitlines()
+            if "BACKUP_DIR" in line and "if not exist" in line
+        ]
+        self.assertEqual(len(backup_lines), 1)
+        # 閉じが % だと遅延展開されず、退避確認が常に失敗する。
+        self.assertEqual(backup_lines[0], 'if not exist "!BACKUP_DIR!" (')
+        self.assertTrue(backup_lines[0].endswith('!" ('))
+        self.assertFalse(backup_lines[0].endswith('%" ('))
+        for raw in text.splitlines():
+            stripped = raw.strip()
+            if stripped.startswith("rem ") or stripped.startswith("echo "):
+                continue
+            opened = stripped.count("!")
+            # 実行行の ! は対になっていないと変数展開が壊れる。
+            if "!" in stripped:
+                self.assertEqual(opened % 2, 0, stripped)
+            # !VAR% のような閉じ忘れを、変数名単位で拒否する。
+            self.assertNotRegex(stripped, r"![A-Za-z_][A-Za-z0-9_]*%")
+            for match in re.finditer(r"!([A-Za-z_][A-Za-z0-9_]*)!", stripped):
+                token = match.group(1)
+                # 開きの次は、同じ変数を ! で閉じる。
+                self.assertIn(f"!{token}!", stripped)
+        # POSIX では静的検査までとし、cmd 実行は Windows だけで行う。
+        if os.name != "nt":
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / ".venv").mkdir()
+            script = work / "backup_check.bat"
+            script.write_text(
+                "\n".join(
+                    [
+                        "@echo off",
+                        "setlocal EnableDelayedExpansion",
+                        'set "BACKUP_DIR=.venv.backup-test"',
+                        'ren ".venv" "!BACKUP_DIR!"',
+                        'if exist ".venv" exit /b 2',
+                        'if not exist "!BACKUP_DIR!" exit /b 3',
+                        "exit /b 0",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            completed = subprocess.run(
+                ["cmd", "/c", str(script)],
+                cwd=str(work),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+            self.assertTrue((work / ".venv.backup-test").is_dir())
+            self.assertFalse((work / ".venv").exists())
 
 
 if __name__ == "__main__":

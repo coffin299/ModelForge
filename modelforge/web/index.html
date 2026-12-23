@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ModelForge</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261223b">
+  <link rel="stylesheet" href="/static/styles.css?v=20261223e">
 </head>
 <body>
   <div class="app">
@@ -281,7 +281,7 @@
         <section class="page" id="page-blender">
           <div class="card stack">
             <h3>Blender連携</h3>
-            <p class="muted">Blender は外部プロセスとして使います。自動インストールはしません。Blender が無い環境では .blend の再取り込みと Export 検証を常時拒否します。</p>
+            <p class="muted">Blender は外部プロセスとして使います。自動インストールはしません。Blender が無い環境では、正常な .blend も含めて再取り込みと Export 検証を常時拒否します。</p>
             <pre id="blenderStatus" class="log"></pre>
             <label class="field">実行ファイル <input id="blenderPath" placeholder="Blender のパス"></label>
             <button class="ghost" id="saveBlenderPath">Blenderパスを保存</button>
@@ -326,7 +326,7 @@
             </div>
             <pre id="gpuStatus" class="log"></pre>
             <h3>環境変数</h3>
-            <p class="muted">HF_TOKEN などの必要な値を GUI から保存します。秘密値は再表示しません。保存先は Git 管理外の .env です。</p>
+            <p class="muted">HF_TOKEN などの必要な値を GUI から保存します。秘密値は再表示しません。保存先は Git 管理外の .env です。API Token は保存後すぐに認証へ反映します。</p>
             <div id="settingsEnvFields" class="stack"></div>
             <div class="row">
               <button class="primary" id="saveEnvBtn">環境変数を保存</button>
@@ -361,6 +361,7 @@
             <p>ループバック待ち受けはローカル専用です。トークン未設定の外部公開はしません。トークン設定時は /docs も認証が必要です。</p>
             <p>Windows では start.bat から起動できます。Python 3.11 が必要です。既存の .venv が 3.11 以外でも削除せず退避します。依存が揃っていれば起動時に pip しません。</p>
             <p>HF_TOKEN などの環境変数は初回起動画面と設定画面から保存できます。秘密値は画面へ再表示しません。</p>
+            <p>gated モデルは HF_TOKEN だけでは足りません。トークンと同じ Hugging Face アカウントで、モデルページの利用条件へ同意してください。</p>
             <p>画像ジョブを二重にキャンセルしても、GPU ロックの後始末は最後まで行います。完了済みジョブの状態はキャンセルで上書きしません。</p>
           </div>
         </section>
@@ -395,7 +396,7 @@
   <div class="modal-backdrop" id="downloadModal">
     <div class="modal stack">
       <h3>モデルダウンロード</h3>
-      <p class="muted">初回起動時、または手動でレジストリのモデルを取得できます。ライセンス確認なしでは開始しません。モデル本体は Git に含めません。gated モデルは Hugging Face 上で利用条件へ同意し、HF_TOKEN を設定してください。</p>
+      <p class="muted">初回起動時、または手動でレジストリのモデルを取得できます。ライセンス確認なしでは開始しません。モデル本体は Git に含めません。gated モデルは HF_TOKEN を設定し、同じ Hugging Face アカウントでモデルページの利用条件へ同意してください。</p>
       <label class="field">HF_TOKEN
         <input id="downloadHfToken" type="password" autocomplete="off" placeholder="未設定なら入力">
       </label>
@@ -423,6 +424,6 @@
       }
     }
   </script>
-  <script type="module" src="/static/app.js?v=20261223b"></script>
+  <script type="module" src="/static/app.js?v=20261223e"></script>
 </body>
 </html>

@@ -70,7 +70,7 @@ if exist "%VENV_DIR%" (
             pause
             exit /b 1
         )
-        if not exist "!BACKUP_DIR%" (
+        if not exist "!BACKUP_DIR!" (
             echo [ERROR] Backup folder was not created. Aborting without deleting the old environment.
             pause
             exit /b 1

@@ -6,12 +6,13 @@ import asyncio
 import hmac
 import json
 import os
+import secrets
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -22,7 +23,7 @@ from modelforge.download.manager import download_model
 from modelforge.errors import ModelForgeError
 from modelforge.license_gate import DownloadConsent, ensure_download_allowed
 from modelforge.registry import get_model, load_registry
-from modelforge.env_settings import public_env_status, save_env_settings
+from modelforge.env_settings import current_api_token, public_env_status, save_env_settings
 from modelforge.setup_state import load_setup, registry_payload, save_setup
 from modelforge.gpu.manager import GpuResourceManager
 from modelforge.gpu.residency import ModelResidencyController
@@ -87,6 +88,8 @@ class GenerateRequest(BaseModel):
     prompt_format: str = "hybrid"
     llm_payload: dict[str, Any] = Field(default_factory=dict)
     eject_after_use: bool | None = None
+    init_image: str | None = None
+    denoise: float | None = None
 
 
 class CharacterCreateRequest(BaseModel):
@@ -216,20 +219,44 @@ def create_app() -> FastAPI:
     threed = ThreeDGenerationManager(config, db, gpu, characters, residency)
     blender = BlenderService(config, db, threed.artifacts)
     app = FastAPI(title="ModelForge", version="0.4.1")
-    api_token = os.environ.get("MODELFORGE_API_TOKEN", "").strip()
+    # GUI からの env 更新を、HTML を読める同一オリジン操作に限る。
+    env_csrf = secrets.token_urlsafe(32)
+    allowed_hosts = {"127.0.0.1", "localhost", "::1", "testserver"}
+
+    def _host_name(request: Request) -> str:
+        """Host ヘッダからポートを除いた名前を返す。"""
+        host = (request.headers.get("host") or "").strip().lower()
+        # IPv6 の角括弧付き Host に対応する。
+        if host.startswith("["):
+            end = host.find("]")
+            return host[1:end] if end > 0 else host
+        return host.split(":")[0]
+
+    def _token_matches(request: Request, token: str) -> bool:
+        """Bearer か専用ヘッダが現在の API トークンと一致するか。"""
+        header = request.headers.get("authorization", "")
+        alt = request.headers.get("x-modelforge-token", "")
+        expected = f"Bearer {token}"
+        header_ok = len(header) == len(expected) and hmac.compare_digest(header, expected)
+        alt_ok = len(alt) == len(token) and hmac.compare_digest(alt, token)
+        return header_ok or alt_ok
+
+    def _env_csrf_ok(request: Request) -> bool:
+        """画面へ埋め込んだ CSRF 値が一致するか。"""
+        got = request.headers.get("x-modelforge-env-csrf", "")
+        return bool(got) and len(got) == len(env_csrf) and hmac.compare_digest(got, env_csrf)
 
     @app.middleware("http")
     async def require_api_token(request, call_next):
         # トークン設定時だけ API を保護する。UI 静的ファイルは通す。
         path = request.url.path
         protected = path.startswith("/api/") or path in {"/docs", "/openapi.json", "/redoc"}
+        # DNS リバインディングで別 Host から API を叩かせない。
+        if protected and _host_name(request) not in allowed_hosts:
+            return JSONResponse(status_code=400, content={"detail": "許可されていない Host です。"})
+        api_token = current_api_token()
         if api_token and protected:
-            header = request.headers.get("authorization", "")
-            alt = request.headers.get("x-modelforge-token", "")
-            expected = f"Bearer {api_token}"
-            header_ok = len(header) == len(expected) and hmac.compare_digest(header, expected)
-            alt_ok = len(alt) == len(api_token) and hmac.compare_digest(alt, api_token)
-            if not header_ok and not alt_ok:
+            if not _token_matches(request, api_token):
                 return JSONResponse(status_code=401, content={"detail": "認証が必要です。"})
         return await call_next(request)
     download_jobs: dict[str, dict[str, Any]] = {}
@@ -280,10 +307,16 @@ def create_app() -> FastAPI:
         index_path = web_dir / "index.html"
         if not index_path.is_file():
             return {"name": "ModelForge", "ui": False}
-        return FileResponse(
-            index_path,
-            headers={"Cache-Control": "no-store"},
+        html = index_path.read_text(encoding="utf-8")
+        # CSRF 値は HTML にだけ埋め、API 応答へは出さない。
+        html = html.replace(
+            '<meta charset="UTF-8">',
+            '<meta charset="UTF-8">\n  <meta name="modelforge-env-csrf" content="'
+            + env_csrf
+            + '">',
+            1,
         )
+        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/image/providers")
     async def list_providers():
@@ -871,7 +904,21 @@ def create_app() -> FastAPI:
         return public_env_status(config)
 
     @app.put("/api/env")
-    async def put_env_settings(body: EnvSettingsRequest):
+    async def put_env_settings(request: Request, body: EnvSettingsRequest):
+        # 無認証の直接 PUT では環境変数を書き換えさせない。
+        token = current_api_token()
+        csrf_ok = _env_csrf_ok(request)
+        token_ok = bool(token) and _token_matches(request, token)
+        if not csrf_ok and not token_ok:
+            raise HTTPException(status_code=401, detail="環境変数の変更には画面操作か API トークンが必要です。")
+        # トークン消去は、現在のトークン提示があるときだけ許可する。
+        clearing_token = "MODELFORGE_API_TOKEN" in (body.clear or []) or (
+            "MODELFORGE_API_TOKEN" in (body.values or {})
+            and not str((body.values or {}).get("MODELFORGE_API_TOKEN") or "").strip()
+            and bool(token)
+        )
+        if clearing_token and not token_ok:
+            raise HTTPException(status_code=401, detail="API トークンの消去には現在のトークンが必要です。")
         return save_env_settings(config, body.values, body.clear)
 
     @app.post("/api/setup/complete")
