@@ -38,7 +38,7 @@ Stable Diffusion 自体の再実装ではありません。画像生成エンジ
 ## 動作環境
 
 - OS: Windows / Linux / macOS を想定。開発確認は Windows
-- Python: 3.11 以降を推奨
+- Python: 3.11 以降が必要
 - 画像生成 UI の Mock 動作に GPU は不要
 - 低 VRAM 時は `eject_after_use` により、LLM → 画像 → 3D を同時常駐させない
 - 実生成にはユーザー所有の Forge、ComfyUI、または Diffusers Worker が必要
@@ -58,13 +58,18 @@ python -m pip install -r requirements.txt
 
 ## 起動
 
+Windows では `start.bat` を実行できます。中身は英語です。`.venv\Scripts\python.exe` があればそこから起動し、なければ Python 3.11 以降を探します。仮想環境は自動作成しません。
+
 ```bat
+start.bat
 python -m modelforge serve
 ```
 
 ブラウザで `http://127.0.0.1:8765` を開きます。初期 Provider は `mock` です。
 
-`--host 0.0.0.0` のようにループバック以外で待ち受ける場合は、環境変数 `MODELFORGE_API_TOKEN` が必要です。トークンを設定すると `/api/` は認証必須になります。
+既定の `127.0.0.1` 待ち受けはローカル専用です。トークン未設定のまま外部へ公開しません。`--host 0.0.0.0` のようにループバック以外で待ち受ける場合は、環境変数 `MODELFORGE_API_TOKEN` が必要です。トークンを設定すると `/api/` と `/docs` は認証必須になります。
+
+画像生成 UI は `/api/image/jobs` でジョブを開始し、生成中にキャンセルできます。複数視点は承認・却下・再生成ボタンでゲートを操作します。
 
 初回起動時はモデルダウンロード画面が開きます。ライセンス確認後に取得するか、あとで設定画面から取得できます。同意なしの自動ダウンロードはしません。
 

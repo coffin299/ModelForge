@@ -38,8 +38,35 @@ def ensure_storage_dirs(config: AppConfig) -> None:
         path.mkdir(parents=True, exist_ok=True)
 
 
-_DENIED_NAMES = {".env", ".git", ".hg", ".svn"}
+_DENIED_NAMES = {
+    ".env",
+    ".envrc",
+    ".git",
+    ".hg",
+    ".svn",
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+    "credentials.json",
+}
 _DENIED_SUFFIXES = {".pem", ".key", ".p12", ".pfx"}
+
+
+def safe_storage_id(value: str | None, label: str = "id") -> str | None:
+    """保存パスに使う識別子を英数字と限定記号だけにする。"""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    # 区切り文字や親ディレクトリ参照は拒否する。
+    if any(token in text for token in ("/", "\\", "..")):
+        raise StorageError(f"不正な {label} です: {value}")
+    allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+    if any(char not in allowed for char in text):
+        raise StorageError(f"不正な {label} です: {value}")
+    return text
 
 
 def allowed_roots(config: AppConfig) -> tuple[Path, ...]:
@@ -72,15 +99,24 @@ def resolve_user_path(path_value: str | Path, config: AppConfig) -> Path:
     path = Path(path_value)
     resolved = path.resolve() if path.is_absolute() else (config.root / path).resolve()
     # 秘密ファイルや VCS 内部は許可ルート内でも拒否する。
-    if resolved.name in _DENIED_NAMES or resolved.suffix.lower() in _DENIED_SUFFIXES:
-        raise StorageError(f"許可されていないパスです: {resolved}")
-    if any(part in _DENIED_NAMES for part in resolved.parts):
+    if _is_denied_path(resolved):
         raise StorageError(f"許可されていないパスです: {resolved}")
     for root in allowed_roots(config):
         # 許可ルート配下なら受け入れる。
         if resolved == root or root in resolved.parents:
             return resolved
     raise StorageError(f"許可されていないパスです: {resolved}")
+
+
+def _is_denied_path(path: Path) -> bool:
+    """秘密ファイル名と鍵拡張子を拒否する。"""
+    name = path.name.lower()
+    # .env.local のような派生名も拒否する。
+    if name in {item.lower() for item in _DENIED_NAMES} or name.startswith(".env"):
+        return True
+    if path.suffix.lower() in _DENIED_SUFFIXES:
+        return True
+    return any(part.lower() in {item.lower() for item in _DENIED_NAMES} for part in path.parts)
 
 
 def resolve_scan_path(path_value: str | Path, config: AppConfig) -> Path:

@@ -16,12 +16,17 @@ def scan_models(roots: list[Path], compute_hash: bool = False) -> list[dict[str,
     for root in roots:
         if not root.exists():
             continue
+        root_resolved = root.resolve()
         for path in root.rglob("*"):
             if not path.is_file():
                 continue
             if path.suffix.lower() not in MODEL_SUFFIXES:
                 continue
-            resolved = str(path.resolve())
+            resolved_path = path.resolve()
+            # シンボリックリンクで許可ルート外へ出たファイルは数えない。
+            if resolved_path != root_resolved and root_resolved not in resolved_path.parents:
+                continue
+            resolved = str(resolved_path)
             if resolved in seen:
                 continue
             seen.add(resolved)
@@ -33,8 +38,8 @@ def scan_models(roots: list[Path], compute_hash: bool = False) -> list[dict[str,
                     "model_type": model_type,
                     "architecture": "unknown",
                     "file_path": resolved,
-                    "file_size": path.stat().st_size,
-                    "sha256": sha256_file(path) if compute_hash else None,
+                    "file_size": resolved_path.stat().st_size,
+                    "sha256": sha256_file(resolved_path) if compute_hash else None,
                     "base_model": "unknown",
                     "provider_compatibility": [],
                     "metadata_status": "unverified",

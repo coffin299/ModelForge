@@ -107,8 +107,22 @@ class CharacterService:
         view_id: str | None = None,
         approved: bool = False,
     ) -> dict[str, Any]:
+        self.get(character_id)
         path = resolve_user_path(image_path, self.config)
         validate_image_file(path)
+        existing = self.db.query_one(
+            """
+            SELECT * FROM character_references
+            WHERE character_id = ? AND image_path = ? AND IFNULL(view_id, '') = IFNULL(?, '')
+            """,
+            (character_id, str(path), view_id),
+        )
+        # 同じ画像の再承認は新規行を増やさず、承認状態だけ更新する。
+        if existing:
+            return self.set_reference_approved(
+                existing["reference_id"],
+                approved,
+            )
         reference_id = new_id("ref")
         self.db.execute(
             """
@@ -131,6 +145,41 @@ class CharacterService:
             "view_id": view_id,
             "approved": approved,
         }
+
+    def set_reference_approved(self, reference_id: str, approved: bool) -> dict[str, Any]:
+        """既存 Reference の承認状態を更新する。"""
+        row = self.db.query_one(
+            "SELECT * FROM character_references WHERE reference_id = ?",
+            (reference_id,),
+        )
+        if row is None:
+            raise StorageError(f"Reference が見つかりません: {reference_id}")
+        self.db.execute(
+            "UPDATE character_references SET approved = ? WHERE reference_id = ?",
+            (1 if approved else 0, reference_id),
+        )
+        row["approved"] = 1 if approved else 0
+        return row
+
+    def set_references_approved_by_path(
+        self,
+        character_id: str,
+        image_path: str,
+        approved: bool,
+        view_id: str | None = None,
+    ) -> int:
+        """画像パスに一致する Reference の承認状態をまとめて更新する。"""
+        rows = self.list_references(character_id)
+        updated = 0
+        target = str(Path(image_path).resolve()) if image_path else ""
+        for item in rows:
+            same_path = str(Path(item["image_path"]).resolve()) == target
+            same_view = view_id is None or str(item.get("view_id") or "") == str(view_id)
+            # 対象の参照だけ承認フラグを切り替える。
+            if same_path and same_view:
+                self.set_reference_approved(item["reference_id"], approved)
+                updated += 1
+        return updated
 
     def list_references(self, character_id: str) -> list[dict[str, Any]]:
         return self.db.query(

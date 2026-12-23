@@ -106,8 +106,19 @@ _HAIR_COLORS = (
     "green",
     "purple",
     "gold",
+    "teal",
+    "cyan",
+    "orange",
+    "crimson",
+    "navy",
+    "violet",
+    "lavender",
+    "auburn",
+    "gray",
+    "grey",
 )
-_EYE_COLORS = _HAIR_COLORS + ("amber", "gray", "grey")
+_EYE_COLORS = _HAIR_COLORS + ("amber",)
+_OUTFIT_HINTS = ("coat", "dress", "shirt", "armor", "robe", "jacket", "uniform")
 
 
 def _drop_conflicts(text: str, identity_lock: dict[str, Any]) -> str:
@@ -123,33 +134,30 @@ def _drop_conflicts(text: str, identity_lock: dict[str, Any]) -> str:
             continue
         lowered = item.lower()
         # 髪色 Lock があるとき、別色の hair 句は採用しない。
-        if hair and "hair" in lowered:
-            locked_color = next((color for color in _HAIR_COLORS if color in hair), None)
-            other = next(
-                (
-                    color
-                    for color in _HAIR_COLORS
-                    if color in lowered and color != locked_color
-                ),
-                None,
-            )
-            if locked_color and other:
-                continue
+        if hair and "hair" in lowered and _conflicts_with_lock(lowered, hair, _HAIR_COLORS):
+            continue
         # 目色 Lock があるとき、別色の eye 句は採用しない。
-        if eyes and "eye" in lowered:
-            locked_color = next((color for color in _EYE_COLORS if color in eyes), None)
-            other = next(
-                (
-                    color
-                    for color in _EYE_COLORS
-                    if color in lowered and color != locked_color
-                ),
-                None,
-            )
-            if locked_color and other:
+        if eyes and "eye" in lowered and _conflicts_with_lock(lowered, eyes, _EYE_COLORS):
+            continue
+        outfit = str(identity_lock.get("outfit") or "").lower()
+        # 衣装 Lock と違う服の句は採用しない。
+        if outfit and any(hint in lowered for hint in _OUTFIT_HINTS):
+            if outfit not in lowered and not any(
+                token and token in lowered for token in outfit.split()
+            ):
                 continue
         kept.append(item)
     return ", ".join(kept)
+
+
+def _conflicts_with_lock(phrase: str, locked: str, colors: tuple[str, ...]) -> bool:
+    """Lock と矛盾する色指定かを返す。"""
+    phrase_colors = [color for color in colors if color in phrase]
+    # 色語が無ければ矛盾とはみなさない。
+    if not phrase_colors:
+        return False
+    # Lock に含まれない色があれば矛盾。
+    return any(color not in locked for color in phrase_colors)
 
 
 def _lock_phrases(identity_lock: dict[str, Any]) -> list[str]:

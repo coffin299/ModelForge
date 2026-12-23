@@ -17,6 +17,7 @@
 - 低 VRAM 向けのモデル順次ロードと使用後 eject
 - 初回起動時と設定画面からのモデルダウンロード
 - キャラクター選択、参照画像一覧、GPU 使用率表示
+- Windows 向け `start.bat`。Python 3.11 以降を要求し、`.venv` があればそこから起動する
 
 ### Fixed
 
@@ -30,6 +31,13 @@
 - Export 時にメッシュ有無、頂点数、glTF 外部参照を検査する
 - `check_repo_safety.py` の誤検知と見逃しを修正する
 - スキャンとモデル保存先のパストラバーサルを拒否し、外部 bind 時は API トークンを必須にする
+- 学習ロックを finish で返し、画像 / 3D / 学習のキャンセル経路を追加する
+- 未使用 factory の eject で画像生成を止めず、VRAM 解放を実測で確認する
+- 却下・再生成時に承認済み Reference を無効化し、未対応 Provider へ参照画像を渡さない
+- 切断 PNG、空の LLM プロンプト、不正な warnings を拒否する
+- Multi-view の character_id を後続生成へ引き継ぐ
+- 形式別の再取り込み先、失敗 Export の掃除、glTF 外部参照の同梱を行う
+- GLB の BIN 長、FBX の面数、シンボリックリンク経由のスキャンを検査する
 
 ### Changed
 

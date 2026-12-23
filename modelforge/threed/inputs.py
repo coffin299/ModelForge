@@ -10,7 +10,13 @@ from typing import Any
 from modelforge.character.service import CharacterService
 from modelforge.config import AppConfig
 from modelforge.errors import ThreeDError
-from modelforge.storage import resolve_user_path, sha256_file, validate_image_file
+from modelforge.image.pngutil import inspect_png
+from modelforge.storage import (
+    resolve_user_path,
+    safe_storage_id,
+    sha256_file,
+    validate_image_file,
+)
 
 # ModelForge の view_id を保存ファイル名へ写す。
 VIEW_FILE_NAMES = {
@@ -66,8 +72,9 @@ class ThreeDInputProcessor:
 
     def work_dir(self, character_id: str | None, job_id: str) -> Path:
         """入力作業ディレクトリを返す。"""
-        if character_id:
-            return self.config.storage.characters / character_id / "3d" / "inputs"
+        cleaned = safe_storage_id(character_id, "character_id")
+        if cleaned:
+            return self.config.storage.characters / cleaned / "3d" / "inputs"
         return self.config.storage.generated / "threed" / job_id / "inputs"
 
     def extract_from_character(self, character_id: str, job_id: str) -> dict[str, Any]:
@@ -198,10 +205,10 @@ def inspect_image(path: Path) -> dict[str, Any]:
     """PNG / JPEG の破損とサイズを確認する。"""
     if not path.is_file() or path.stat().st_size < 24:
         return {"ok": False, "width": None, "height": None}
-    data = path.read_bytes()[:32]
+    data = path.read_bytes()
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        width, height = struct.unpack(">II", data[16:24])
-        return {"ok": width > 0 and height > 0, "width": width, "height": height}
+        # 先頭 32 バイトだけでは切断 PNG を見逃す。
+        return inspect_png(data)
     if data.startswith(b"\xff\xd8"):
         size = _jpeg_size(path)
         if size is None:

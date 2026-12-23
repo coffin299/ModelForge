@@ -99,4 +99,9 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
     async def unload_model(self) -> dict[str, Any]:
         """Worker プロセス終了で VRAM が解放される。"""
         # 常駐サーバではないため、追加の unload API は不要。
-        return {"provider_id": self.provider_id, "loaded": False, "ejected": True}
+        return {
+            "provider_id": self.provider_id,
+            "loaded": False,
+            "ejected": True,
+            "unload_kind": "worker",
+        }

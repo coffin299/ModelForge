@@ -33,3 +33,53 @@ def _chunk(tag: bytes, data: bytes) -> bytes:
     """PNG チャンクを組み立てる。"""
     crc = zlib.crc32(tag + data) & 0xFFFFFFFF
     return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+
+def inspect_png(data: bytes) -> dict[str, int | bool | None]:
+    """PNG の全チャンクと IEND、CRC を確認する。"""
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return {"ok": False, "width": None, "height": None}
+    offset = 8
+    width = None
+    height = None
+    saw_ihdr = False
+    saw_idat = False
+    saw_iend = False
+    # チャンクを末尾まで歩き、途中切断を拒否する。
+    while offset + 12 <= len(data):
+        length = struct.unpack(">I", data[offset:offset + 4])[0]
+        tag = data[offset + 4:offset + 8]
+        start = offset + 8
+        end = start + length
+        crc_end = end + 4
+        # 宣言長が実データより長い場合は切断とみなす。
+        if crc_end > len(data):
+            return {"ok": False, "width": width, "height": height}
+        payload = data[start:end]
+        expected = struct.unpack(">I", data[end:crc_end])[0]
+        actual = zlib.crc32(tag + payload) & 0xFFFFFFFF
+        # CRC 不一致は破損として扱う。
+        if actual != expected:
+            return {"ok": False, "width": width, "height": height}
+        if tag == b"IHDR":
+            # IHDR は先頭かつ 13 バイトでなければならない。
+            if saw_ihdr or length != 13:
+                return {"ok": False, "width": None, "height": None}
+            width, height = struct.unpack(">II", payload[:8])
+            saw_ihdr = True
+        elif tag == b"IDAT":
+            saw_idat = True
+        elif tag == b"IEND":
+            saw_iend = True
+            offset = crc_end
+            break
+        offset = crc_end
+    ok = bool(
+        saw_ihdr
+        and saw_idat
+        and saw_iend
+        and width
+        and height
+        and offset == len(data)
+    )
+    return {"ok": ok, "width": width, "height": height}

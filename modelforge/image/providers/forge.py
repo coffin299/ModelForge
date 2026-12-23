@@ -82,7 +82,7 @@ class ForgeImageProvider(ImageGenerationProvider):
     async def get_capabilities(self) -> dict[str, Any]:
         return {
             "txt2img": True,
-            "img2img": True,
+            "img2img": False,
             "lora": True,
             "vae": True,
             "cancel": True,

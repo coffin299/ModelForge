@@ -12,7 +12,7 @@ from modelforge.blender.launcher import run_blender_script
 from modelforge.config import AppConfig
 from modelforge.db.store import Database, new_id, utc_now
 from modelforge.errors import BlenderError
-from modelforge.storage import resolve_user_path, validate_mesh_file
+from modelforge.storage import resolve_user_path, safe_storage_id, validate_mesh_file
 from modelforge.threed.artifacts import ArtifactStore
 from modelforge.threed.meshutil import inspect_mesh
 
@@ -150,20 +150,20 @@ class BlenderService:
         """編集結果を新しい Artifact として登録する。原本は残す。"""
         path = resolve_user_path(file_path, self.config)
         validate_mesh_file(path)
+        character_id = safe_storage_id(character_id, "character_id")
         stats = inspect_mesh(path)
         warnings = list(stats.get("warnings") or [])
         if not stats.get("has_mesh"):
-            warnings.append("メッシュを確認できませんでした。")
-        version = self.artifacts.next_version(
-            character_id,
-            path.suffix.lower().lstrip("."),
-        )
+            raise BlenderError("再取り込みするファイルにメッシュがありません。")
+        artifact_type = path.suffix.lower().lstrip(".")
+        version = self.artifacts.next_version(character_id, artifact_type)
         if character_id:
             dest_dir = (
                 self.config.storage.characters
                 / character_id
                 / "3d"
                 / "reimport"
+                / artifact_type
                 / f"v{version:03d}"
             )
         else:
@@ -171,32 +171,42 @@ class BlenderService:
                 self.config.storage.generated
                 / "threed"
                 / "reimport"
+                / artifact_type
                 / f"v{version:03d}"
             )
         dest_dir.mkdir(parents=True, exist_ok=False)
         dest = dest_dir / path.name
-        # 編集結果は版専用ディレクトリへ複製し、元ファイルは残す。
-        shutil.copy2(path, dest)
-        artifact = self.artifacts.register(
-            file_path=dest,
-            artifact_type=path.suffix.lower().lstrip("."),
-            character_id=character_id,
-            generation_job_id=generation_job_id,
-            source_artifact_id=source_artifact_id,
-            metadata={
-                "origin": "blender_reimport",
-                "stats": stats,
-                "warnings": warnings,
-                "source_path": str(path),
-            },
-            version=version,
-        )
+        try:
+            # 編集結果は形式別・版専用ディレクトリへ複製し、元ファイルは残す。
+            shutil.copy2(path, dest)
+            copied = inspect_mesh(dest)
+            if not copied.get("has_mesh"):
+                raise BlenderError("複製後のメッシュを確認できませんでした。")
+            artifact = self.artifacts.register(
+                file_path=dest,
+                artifact_type=artifact_type,
+                character_id=character_id,
+                generation_job_id=generation_job_id,
+                source_artifact_id=source_artifact_id,
+                metadata={
+                    "origin": "blender_reimport",
+                    "stats": copied,
+                    "warnings": warnings,
+                    "source_path": str(path),
+                },
+                version=version,
+            )
+        except Exception:
+            # 失敗した複製は残さず、同じ版の再試行を可能にする。
+            if dest_dir.exists():
+                shutil.rmtree(dest_dir, ignore_errors=True)
+            raise
         comparison = None
         if source_artifact_id:
             comparison = self.artifacts.compare(source_artifact_id, artifact["artifact_id"])
         return {
             "artifact": artifact,
-            "stats": stats,
+            "stats": copied,
             "warnings": warnings,
             "comparison": comparison,
         }

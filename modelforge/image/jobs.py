@@ -35,6 +35,7 @@ class JobScheduler:
     ) -> None:
         if job_id in self._tasks:
             raise JobError(f"ジョブは既に開始されています: {job_id}")
+        self._cancel_flags.setdefault(job_id, False)
         self._tasks[job_id] = asyncio.create_task(self._run(job_id, runner))
 
     async def _run(

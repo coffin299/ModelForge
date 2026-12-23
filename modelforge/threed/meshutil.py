@@ -196,8 +196,30 @@ def _inspect_glb(path: Path) -> dict[str, Any]:
     chunk_len, chunk_type = struct.unpack_from("<II", data, 12)
     if chunk_type != _JSON_CHUNK:
         raise ThreeDError("GLB の JSON チャンクがありません。")
-    payload = json.loads(data[20:20 + chunk_len].decode("utf-8"))
-    return _stats_from_gltf(payload)
+    json_end = 20 + chunk_len
+    if json_end > len(data):
+        raise ThreeDError("GLB の JSON チャンクが壊れています。")
+    payload = json.loads(data[20:json_end].decode("utf-8"))
+    bin_length = 0
+    # JSON の後ろに BIN チャンクがあれば長さを取る。
+    if json_end + 8 <= len(data):
+        bin_len, bin_type = struct.unpack_from("<II", data, json_end)
+        if bin_type == _BIN_CHUNK:
+            bin_length = bin_len
+            if json_end + 8 + bin_len > len(data):
+                raise ThreeDError("GLB の BIN チャンクが壊れています。")
+    stats = _stats_from_gltf(payload)
+    buffers = payload.get("buffers") or []
+    # 埋め込み buffer は BIN 長と byteLength を突き合わせる。
+    if buffers:
+        declared = int(buffers[0].get("byteLength") or 0)
+        uri = str(buffers[0].get("uri") or "")
+        if not uri and (bin_length <= 0 or declared > bin_length):
+            stats["has_mesh"] = False
+            stats.setdefault("warnings", []).append(
+                "GLB の BIN 長または buffer.byteLength が不正です。"
+            )
+    return stats
 
 
 def _inspect_gltf(path: Path) -> dict[str, Any]:
@@ -279,11 +301,13 @@ def _inspect_fbx(path: Path) -> dict[str, Any]:
         if vertex_count is not None:
             vertex_count //= 3
     if "PolygonVertexIndex:" in text:
-        index_count = _fbx_array_count(text, "PolygonVertexIndex:")
-        if index_count is not None:
-            face_count = text.count("-")
+        # 面数は PolygonVertexIndex 内の負の終端だけを数える。
+        face_count = _fbx_polygon_count(text)
     has_uv = "LayerElementUV" in text
     has_material = "Material:" in text
+    has_faces = bool(face_count) and face_count > 0
+    if vertex_count and not has_faces:
+        warnings.append("FBX に面がありません。")
     return {
         "vertex_count": vertex_count,
         "face_count": face_count,
@@ -291,7 +315,7 @@ def _inspect_fbx(path: Path) -> dict[str, Any]:
         "material_count": text.count("Material:") if has_material else 0,
         "texture_count": text.count("Texture:"),
         "uv_set_count": 1 if has_uv else 0,
-        "has_mesh": bool(vertex_count) and vertex_count > 0,
+        "has_mesh": bool(vertex_count) and vertex_count > 0 and has_faces,
         "warnings": warnings,
     }
 
@@ -307,6 +331,26 @@ def _fbx_array_count(text: str, marker: str) -> int | None:
         return None
     digits = text[star + 1:brace].strip()
     return int(digits) if digits.isdigit() else None
+
+
+def _fbx_polygon_count(text: str) -> int | None:
+    """PolygonVertexIndex 配列の面数を返す。"""
+    marker = "PolygonVertexIndex:"
+    index = text.find(marker)
+    if index < 0:
+        return None
+    start = text.find("{", index)
+    end = text.find("}", start)
+    if start < 0 or end < 0:
+        return None
+    body = text[start:end]
+    # FBX は各面の最終インデックスを負数で閉じる。
+    count = 0
+    for token in body.replace(",", " ").split():
+        # 負の終端だけを 1 面として数える。
+        if token.startswith("-") and token[1:].isdigit():
+            count += 1
+    return count
 
 
 def _inspect_obj(path: Path) -> dict[str, Any]:

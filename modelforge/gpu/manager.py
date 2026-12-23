@@ -61,20 +61,33 @@ class GpuResourceManager:
             )
         except (OSError, subprocess.SubprocessError):
             return GpuSnapshot(False, None, None, None, None, "error")
-        line = completed.stdout.strip().splitlines()[0]
-        parts = [item.strip() for item in line.split(",")]
+        lines = completed.stdout.strip().splitlines()
+        # 空出力や壊れた CSV は不明として扱う。
+        if not lines:
+            return GpuSnapshot(False, None, None, None, None, "parse_error")
+        parts = [item.strip() for item in lines[0].split(",")]
         if len(parts) < 4:
+            return GpuSnapshot(False, None, None, None, None, "parse_error")
+        try:
+            total_mb = int(float(parts[1]))
+            used_mb = int(float(parts[2]))
+            free_mb = int(float(parts[3]))
+        except ValueError:
+            # [N/A] などは数値化できないので不明にする。
             return GpuSnapshot(False, None, None, None, None, "parse_error")
         util = None
         # 使用率が取れた場合だけ整数化する。
         if len(parts) >= 5 and parts[4] not in {"", "[N/A]", "N/A"}:
-            util = int(float(parts[4]))
+            try:
+                util = int(float(parts[4]))
+            except ValueError:
+                util = None
         return GpuSnapshot(
             True,
             parts[0],
-            int(float(parts[1])),
-            int(float(parts[2])),
-            int(float(parts[3])),
+            total_mb,
+            used_mb,
+            free_mb,
             "nvidia-smi",
             util,
         )
@@ -126,8 +139,15 @@ class GpuResourceManager:
         # 役割が違えば何もしない。実行中ジョブを誤って空けない。
         if self._active_role != role:
             return
-        # トークン不一致なら実行中のまま残す。
-        if token is not None and token != self._owner_token:
+        # トークン省略や不一致では解放しない。
+        if not token or token != self._owner_token:
             raise GpuError("GPU 所有者トークンが一致しません。")
         self._active_role = None
         self._owner_token = None
+
+    def is_owner(self, token: str | None) -> bool:
+        """渡されたトークンが現在の所有者かを返す。"""
+        # 実行中でなければ所有者確認は不要。
+        if self._owner_token is None:
+            return True
+        return bool(token) and token == self._owner_token

@@ -3,20 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from modelforge.character.service import CharacterService
 from modelforge.config import load_config
-from modelforge.db.store import Database, utc_now
+from modelforge.db.store import Database, new_id, utc_now
 from modelforge.download.manager import download_model
 from modelforge.errors import ModelForgeError
 from modelforge.license_gate import DownloadConsent, ensure_download_allowed
@@ -201,11 +202,15 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def require_api_token(request, call_next):
         # トークン設定時だけ API を保護する。UI 静的ファイルは通す。
-        if api_token and request.url.path.startswith("/api/"):
+        path = request.url.path
+        protected = path.startswith("/api/") or path in {"/docs", "/openapi.json", "/redoc"}
+        if api_token and protected:
             header = request.headers.get("authorization", "")
             alt = request.headers.get("x-modelforge-token", "")
             expected = f"Bearer {api_token}"
-            if header != expected and alt != api_token:
+            header_ok = len(header) == len(expected) and hmac.compare_digest(header, expected)
+            alt_ok = len(alt) == len(api_token) and hmac.compare_digest(alt, api_token)
+            if not header_ok and not alt_ok:
                 return JSONResponse(status_code=401, content={"detail": "認証が必要です。"})
         return await call_next(request)
     download_jobs: dict[str, dict[str, Any]] = {}
@@ -339,6 +344,23 @@ def create_app() -> FastAPI:
     async def generate_image(body: GenerateRequest):
         return await generation.generate_now(body.model_dump())
 
+    @app.post("/api/image/jobs")
+    async def start_image_job(body: GenerateRequest, background_tasks: BackgroundTasks):
+        # すぐ job_id を返し、生成中にキャンセルできるようにする。
+        payload = body.model_dump()
+        job_id = str(payload.get("job_id") or new_id("job"))
+        payload["job_id"] = job_id
+        provider_id = str(payload.get("provider_id") or config.image.default_provider)
+        if db.get_job(job_id) is None:
+            db.insert_job(job_id, "image", provider_id, payload)
+        generation.jobs._cancel_flags.setdefault(job_id, False)
+
+        async def _run() -> None:
+            await generation.generate_now(payload)
+
+        background_tasks.add_task(_run)
+        return db.get_job(job_id) or {"job_id": job_id, "status": "queued"}
+
     @app.get("/api/image/jobs/{job_id}")
     async def get_job(job_id: str):
         job = db.get_job(job_id)
@@ -392,6 +414,7 @@ def create_app() -> FastAPI:
         try:
             # prepare 成功後に所有権を取る。失敗しても finally でロックを返す。
             owner = gpu.acquire("llm")
+            residency.bind_owner(owner)
             await provider.load_model({})
             await residency.adopt("llm", provider)
             enhancer = PromptEnhancer(
@@ -441,10 +464,12 @@ def create_app() -> FastAPI:
             }
             return response
         finally:
-            # 使用後に LLM を外し、次の画像モデルが載れるようにする。
-            eject_event = await residency.finish("llm", provider)
-            if owner:
-                gpu.release("llm", owner)
+            # finish が失敗しても GPU 所有権は必ず返す。
+            try:
+                eject_event = await residency.finish("llm", provider)
+            finally:
+                if owner:
+                    gpu.release("llm", owner)
             if response is not None:
                 response["residency"] = {
                     "role": "llm",
@@ -550,19 +575,39 @@ def create_app() -> FastAPI:
         return loras.get(lora_id)
 
     @app.post("/api/loras/training")
-    async def start_training(body: TrainRequest):
+    async def start_training(body: TrainRequest, background_tasks: BackgroundTasks):
         params = dict(body.params)
         params["mock"] = body.mock
-        # 学習の前に推論モデルを外し、学習後も常駐させない。
-        await residency.prepare("training")
-        try:
-            return training.start(body.dataset_id, params)
-        finally:
-            await residency.eject_all()
+        job = training.enqueue(body.dataset_id, params)
+
+        async def _run() -> None:
+            # 学習の前に推論モデルを外し、終了時は finish でロックを返す。
+            await residency.prepare("training")
+            owner = None
+            try:
+                owner = gpu.acquire("training")
+                residency.bind_owner(owner)
+                await asyncio.to_thread(training.run, job["job_id"], body.dataset_id, params)
+            except Exception:
+                # 失敗状態は TrainingManager 側で記録する。
+                pass
+            finally:
+                try:
+                    await residency.finish("training")
+                finally:
+                    if owner:
+                        gpu.release("training", owner)
+
+        background_tasks.add_task(_run)
+        return job
 
     @app.get("/api/loras/training/{job_id}")
     async def get_training(job_id: str):
         return training.get(job_id)
+
+    @app.post("/api/loras/training/{job_id}/cancel")
+    async def cancel_training(job_id: str):
+        return training.cancel(job_id)
 
     @app.post("/api/datasets")
     async def create_dataset(body: DatasetRequest):
@@ -638,6 +683,20 @@ def create_app() -> FastAPI:
     @app.post("/api/threed/jobs")
     async def create_threed_job(body: ThreeDJobRequest):
         return await threed.generate_now(body.model_dump())
+
+    @app.post("/api/threed/jobs/start")
+    async def start_threed_job(body: ThreeDJobRequest, background_tasks: BackgroundTasks):
+        job = threed.create_job(body.model_dump())
+
+        async def _run() -> None:
+            try:
+                await threed.run_job(job["job_id"])
+            except Exception:
+                # 失敗状態はジョブ側へ残す。
+                pass
+
+        background_tasks.add_task(_run)
+        return job
 
     @app.get("/api/threed/jobs")
     async def list_threed_jobs(character_id: str | None = None):

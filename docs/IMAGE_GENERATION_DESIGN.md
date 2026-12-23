@@ -128,10 +128,15 @@ Forge は `/sdapi/v1/unload-checkpoint`、ComfyUI は `/free` を使う。llama.
 
 ```bat
 python -m pip install -r requirements.txt
+start.bat
 python -m modelforge serve
 ```
 
+`start.bat` は Python 3.11 以降を要求する。`.venv` があればその interpreter を使い、仮想環境は作成しない。
+
 既定 URL は `http://127.0.0.1:8765`。初期画像生成 Provider は mock。
 
-`--host 0.0.0.0` などループバック以外で待ち受ける場合は `MODELFORGE_API_TOKEN` が必要。トークン設定時は `/api/` に `Authorization: Bearer` または `X-ModelForge-Token` が必要。モデルスキャンは `models` / `loras` / `llm` 配下だけを許可する。
+既定のループバック待ち受けはローカル専用で、トークン未設定の外部公開はしない。`--host 0.0.0.0` などループバック以外で待ち受ける場合は `MODELFORGE_API_TOKEN` が必要。トークン設定時は `/api/` と `/docs` に `Authorization: Bearer` または `X-ModelForge-Token` が必要。比較は定数時間で行う。モデルスキャンは `models` / `loras` / `llm` 配下だけを許可し、解決後にルート外へ出るシンボリックリンクは数えない。`.env*`、`.envrc`、`id_rsa`、`credentials.json` は読み込み拒否する。
+
+画像生成は `/api/image/jobs` で開始し、job_id を返してからキャンセルできるようにする。学習は queued で返し、終了時に `finish("training")` で GPU ロックを返す。
 

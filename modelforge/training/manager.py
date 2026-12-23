@@ -34,14 +34,14 @@ class TrainingManager:
         self._active_job_id: str | None = None
         self._cancel_flags: dict[str, bool] = {}
 
-    def start(self, dataset_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    def enqueue(self, dataset_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        """学習ジョブを queued で登録し、すぐ job_id を返す。"""
         dataset = self.db.query_one(
             "SELECT * FROM lora_training_datasets WHERE dataset_id = ?",
             (dataset_id,),
         )
         if dataset is None:
             raise TrainingError(f"データセットが見つかりません: {dataset_id}")
-        self.gpu.ensure_can_start("training")
         job_id = new_id("train")
         now = utc_now()
         log_path = self.config.storage.runtime / f"{job_id}.log"
@@ -64,14 +64,48 @@ class TrainingManager:
                 now,
             ),
         )
+        self._cancel_flags[job_id] = False
+        return self.get(job_id)
+
+    def start(self, dataset_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        """テスト向けに登録から完了まで同期実行する。"""
+        job = self.enqueue(dataset_id, params)
+        return self.run(job["job_id"], dataset_id, params, acquire_gpu=True)
+
+    def run(
+        self,
+        job_id: str,
+        dataset_id: str,
+        params: dict[str, Any],
+        acquire_gpu: bool = False,
+    ) -> dict[str, Any]:
+        """登録済みジョブを実行する。API 経路では GPU を呼び出し側が持つ。"""
+        dataset = self.db.query_one(
+            "SELECT * FROM lora_training_datasets WHERE dataset_id = ?",
+            (dataset_id,),
+        )
+        if dataset is None:
+            raise TrainingError(f"データセットが見つかりません: {dataset_id}")
         trainer = os.environ.get("MODELFORGE_LORA_TRAINER", "").strip()
         mock = bool(params.get("mock"))
         owner = None
-        self._cancel_flags[job_id] = False
+        log_path = Path(self.get(job_id).get("log_path") or "")
+        self._cancel_flags.setdefault(job_id, False)
         self._active_job_id = job_id
+        # 実行開始を記録し、キャンセル API から見えるようにする。
+        self.db.execute(
+            """
+            UPDATE lora_training_jobs
+            SET status = ?, updated_at = ?
+            WHERE job_id = ?
+            """,
+            ("running", utc_now(), job_id),
+        )
         try:
-            # 学習開始時だけ GPU 所有権を取る。
-            owner = self.gpu.acquire("training")
+            if acquire_gpu:
+                self.gpu.ensure_can_start("training")
+                # 学習開始時だけ GPU 所有権を取る。
+                owner = self.gpu.acquire("training")
             if self._cancel_flags.get(job_id):
                 raise TrainingError("学習ジョブはキャンセルされました。")
             if mock:

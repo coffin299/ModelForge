@@ -6,6 +6,8 @@ const state = {
   selectedLoras: {},
   result: null,
   sessionId: null,
+  mvResultId: null,
+  imageJobId: null,
   threedJob: null,
   previewArtifactId: null,
   blenderProjectId: null,
@@ -504,12 +506,25 @@ document.getElementById("scanLora").onclick = async () => {
   await loadLoras();
 };
 
+async function waitForImageJob(jobId) {
+  // 完了か失敗が見えるまでジョブ状態を確認する。
+  for (let index = 0; index < 600; index += 1) {
+    const job = await api(`/api/image/jobs/${jobId}`);
+    document.getElementById("progress").textContent = job.status;
+    if (["completed", "failed", "cancelled"].includes(job.status)) {
+      return job;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  throw new Error("画像生成の完了待ちがタイムアウトしました。");
+}
+
 document.getElementById("generateBtn").onclick = async () => {
   applyResolution();
   syncSelectValue("checkpointSelect", "checkpoint");
   syncSelectValue("vaeSelect", "vae");
   try {
-    const result = await api("/api/image/generate", {
+    const job = await api("/api/image/jobs", {
       method: "POST",
       body: JSON.stringify({
         provider_id: document.getElementById("provider").value,
@@ -530,9 +545,17 @@ document.getElementById("generateBtn").onclick = async () => {
         eject_after_use: ejectAfterUse(),
       }),
     });
+    state.imageJobId = job.job_id;
+    const finished = await waitForImageJob(job.job_id);
+    if (finished.status !== "completed") {
+      throw new Error(finished.error_message || finished.status);
+    }
+    const listed = await api("/api/image/results");
+    const match = (listed.results || []).find((item) => item.job_id === job.job_id);
+    const result = match ? await api(`/api/image/results/${match.result_id}`) : finished;
     state.result = result;
-    document.getElementById("progress").textContent = result.status;
-    document.getElementById("resultMeta").textContent = JSON.stringify(result.metadata, null, 2);
+    document.getElementById("progress").textContent = finished.status;
+    document.getElementById("resultMeta").textContent = JSON.stringify(result.metadata || {}, null, 2);
     document.getElementById("resultNote").textContent = "3Dモデルの生成が完了する前の画像結果です。";
     if (result.result_id) showImagePreview(result.result_id);
     await refreshResults();
@@ -540,6 +563,12 @@ document.getElementById("generateBtn").onclick = async () => {
   } catch (error) {
     document.getElementById("progress").textContent = String(error);
   }
+};
+
+document.getElementById("cancelImageBtn").onclick = async () => {
+  if (!state.imageJobId) return;
+  const job = await api(`/api/image/jobs/${state.imageJobId}/cancel`, { method: "POST" });
+  document.getElementById("progress").textContent = JSON.stringify(job, null, 2);
 };
 
 document.getElementById("multiviewBtn").onclick = async () => {
@@ -559,6 +588,41 @@ document.getElementById("multiviewBtn").onclick = async () => {
     }),
   });
   state.result = generated.generation;
+  state.mvResultId = generated.result_id;
+  document.getElementById("progress").textContent = generated.view.view_id;
+  if (generated.generation && generated.generation.result_id) {
+    showImagePreview(generated.generation.result_id);
+  }
+};
+
+document.getElementById("approveViewBtn").onclick = async () => {
+  if (!state.mvResultId) return;
+  await api(`/api/multiview/results/${state.mvResultId}/approve?approved=true`, { method: "POST" });
+  if (state.characterId) await loadCharacter(state.characterId);
+};
+
+document.getElementById("rejectViewBtn").onclick = async () => {
+  if (!state.mvResultId) return;
+  await api(`/api/multiview/results/${state.mvResultId}/approve?approved=false`, { method: "POST" });
+  if (state.characterId) await loadCharacter(state.characterId);
+};
+
+document.getElementById("reopenViewBtn").onclick = async () => {
+  if (!state.mvResultId || !state.sessionId) return;
+  await api(`/api/multiview/results/${state.mvResultId}/reopen`, { method: "POST" });
+  state.mvResultId = null;
+  const generated = await api(`/api/multiview/sessions/${state.sessionId}/generate`, {
+    method: "POST",
+    body: JSON.stringify({
+      provider_id: document.getElementById("provider").value,
+      positive_prompt: document.getElementById("positive").value,
+      negative_prompt: document.getElementById("negative").value,
+      character_id: state.characterId,
+      eject_after_use: ejectAfterUse(),
+    }),
+  });
+  state.result = generated.generation;
+  state.mvResultId = generated.result_id;
   document.getElementById("progress").textContent = generated.view.view_id;
   if (generated.generation && generated.generation.result_id) {
     showImagePreview(generated.generation.result_id);
@@ -595,7 +659,7 @@ document.getElementById("prepare3dBtn").onclick = async () => {
 
 document.getElementById("generate3dBtn").onclick = async () => {
   try {
-    const job = await api("/api/threed/jobs", {
+    const started = await api("/api/threed/jobs/start", {
       method: "POST",
       body: JSON.stringify({
         character_id: state.characterId,
@@ -604,6 +668,17 @@ document.getElementById("generate3dBtn").onclick = async () => {
         eject_after_use: ejectAfterUse(),
       }),
     });
+    state.threedJob = started;
+    let job = started;
+    for (let index = 0; index < 600; index += 1) {
+      job = await api(`/api/threed/jobs/${started.job_id}`);
+      document.getElementById("threedProgress").textContent = job.status;
+      if (["completed", "failed", "cancelled"].includes(job.status)) break;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    if (job.status !== "completed") {
+      throw new Error(job.error_message || job.status);
+    }
     state.threedJob = job;
     document.getElementById("threedProgress").textContent = JSON.stringify({
       job_id: job.job_id,

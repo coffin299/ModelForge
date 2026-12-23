@@ -10,6 +10,9 @@ from typing import Any
 
 from modelforge.errors import ProviderError
 
+# 実行中 Worker。キャンセル時にプロセスを止める。
+_ACTIVE_WORKERS: dict[str, subprocess.Popen[str]] = {}
+
 
 def worker_python(env_name: str) -> str | None:
     """環境変数で指定された Worker Python を返す。"""
@@ -38,6 +41,51 @@ def run_worker(
         check=False,
         env=env,
     )
+
+
+def run_worker_job(
+    job_id: str,
+    python_exe: str,
+    module_or_script: list[str],
+    payload: dict[str, Any] | None = None,
+    timeout_seconds: int = 30,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """キャンセル可能な Worker を起動する。"""
+    env = os.environ.copy()
+    if extra_env:
+        env.update(extra_env)
+    command = [python_exe, *module_or_script]
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    _ACTIVE_WORKERS[job_id] = process
+    try:
+        stdout, stderr = process.communicate(
+            None if payload is None else json.dumps(payload),
+            timeout=timeout_seconds,
+        )
+    except subprocess.TimeoutExpired as exc:
+        process.kill()
+        stdout, stderr = process.communicate()
+        raise TimeoutError(str(exc)) from exc
+    finally:
+        _ACTIVE_WORKERS.pop(job_id, None)
+    return subprocess.CompletedProcess(command, process.returncode or 0, stdout, stderr)
+
+
+def cancel_worker(job_id: str) -> bool:
+    """実行中 Worker があれば停止する。"""
+    process = _ACTIVE_WORKERS.get(job_id)
+    if process is None:
+        return False
+    process.kill()
+    return True
 
 
 def require_worker_python(env_name: str, label: str) -> str:

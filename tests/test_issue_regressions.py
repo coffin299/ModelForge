@@ -297,7 +297,9 @@ class Issue3PromptTests(unittest.TestCase):
             }
         )
         self.assertEqual(workflow["10"]["class_type"], "LoraLoader")
-        self.assertEqual(workflow["20"]["class_type"], "VAELoader")
+        self.assertEqual(workflow["11"]["class_type"], "VAELoader")
+        self.assertFalse(forge_caps["img2img"])
+        self.assertFalse(comfy_caps["img2img"])
         with self.assertRaises(ProviderError):
             asyncio.run(
                 forge.generate(

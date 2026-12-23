@@ -67,6 +67,9 @@ def validate_prompt_payload(payload: Any) -> dict[str, Any]:
     for key in TOP_LIST_KEYS:
         if not isinstance(payload[key], list):
             raise PromptError(f"{key} は配列である必要があります。")
+        # 警告やチェック項目は文字列だけを受け入れる。
+        if any(not isinstance(item, str) for item in payload[key]):
+            raise PromptError(f"{key} の要素は文字列である必要があります。")
     return payload
 
 
@@ -125,3 +128,6 @@ def _validate_views(views: Any) -> None:
                 raise PromptError(
                     f"views.{view_id}.{field} は文字列である必要があります。"
                 )
+            # 空のプロンプトは後段の生成に使えない。
+            if field != "description" and not str(view[field]).strip():
+                raise PromptError(f"views.{view_id}.{field} が空です。")

@@ -7,6 +7,7 @@ ModelForge への変更は、モデル本体を含めない前提で受け付け
 1. Python 3.11 以降を用意する
 2. `python -m pip install -r requirements.txt` を実行する
 3. `python -m unittest discover -s tests -v` でテストする
+4. Windows では `start.bat` で UI を起動できる。`.venv` があればそれを使う
 
 仮想環境を使う場合は各自で作成し、`.venv/` はコミットしないでください。
 

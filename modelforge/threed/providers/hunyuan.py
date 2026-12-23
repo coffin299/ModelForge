@@ -10,7 +10,12 @@ from typing import Any
 
 from modelforge.errors import ProviderError
 from modelforge.threed.providers.base import ThreeDGenerationProvider
-from modelforge.threed.providers.worker import require_worker_python, run_worker
+from modelforge.threed.providers.worker import (
+    cancel_worker,
+    require_worker_python,
+    run_worker,
+    run_worker_job,
+)
 
 # 公式パイプラインが受け取る方向キー。Three-quarter と Face は含めない。
 HUNYUAN_VIEW_KEYS = ("front", "left", "back", "right")
@@ -70,7 +75,7 @@ class Hunyuan3DProvider(ThreeDGenerationProvider):
             "multiview": True,
             "single_image": False,
             "texture": False,
-            "cancel": False,
+            "cancel": True,
             "inputs": list(HUNYUAN_VIEW_KEYS),
             "optional_inputs": ["right"],
             "unsupported_inputs": ["three_quarter", "face_closeup"],
@@ -115,7 +120,8 @@ class Hunyuan3DProvider(ThreeDGenerationProvider):
             "params": request.get("params") or {},
         }
         completed = await asyncio.to_thread(
-            run_worker,
+            run_worker_job,
+            job_id,
             python_exe,
             [str(self._worker_script()), "generate"],
             payload,
@@ -141,4 +147,5 @@ class Hunyuan3DProvider(ThreeDGenerationProvider):
         return self._jobs.get(job_id) or {"job_id": job_id, "status": "unknown"}
 
     async def cancel(self, job_id: str) -> dict[str, Any]:
-        raise ProviderError("Hunyuan3D Worker の途中キャンセルは未対応です。")
+        stopped = cancel_worker(job_id)
+        return {"job_id": job_id, "status": "cancelled", "stopped": stopped}

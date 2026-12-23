@@ -53,4 +53,5 @@ class ThreeDGenerationProvider(ABC):
             "provider_id": self.provider_id,
             "loaded": False,
             "ejected": True,
+            "unload_kind": "worker",
         }

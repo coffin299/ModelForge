@@ -17,6 +17,7 @@ from modelforge.threed.artifacts import ArtifactStore
 from modelforge.threed.export import MeshExporter
 from modelforge.threed.inputs import ThreeDInputProcessor
 from modelforge.threed.meshutil import inspect_mesh
+from modelforge.storage import safe_storage_id
 from modelforge.threed.router import ThreeDProviderRouter
 
 # 指示書の状態遷移。DB には小文字で保存する。
@@ -126,6 +127,9 @@ class ThreeDGenerationManager:
             self._update(job_id, status="queued", progress=0.25)
             provider = self.router.create(job["provider_id"])
             # 後続の eject が同じ 3D Provider を外せるように記録する。
+            previous_id = self.residency.last_provider_ids.get("threed")
+            if previous_id:
+                self.residency.last_provider_ids["threed:previous"] = previous_id
             self.residency.last_provider_ids["threed"] = job["provider_id"]
             required_mb = None
             license_info = job.get("license") or {}
@@ -144,9 +148,14 @@ class ThreeDGenerationManager:
             self._active_job_id = job_id
             try:
                 owner = self.gpu.acquire("threed")
+                self.residency.bind_owner(owner)
                 self._update(job_id, status="generating", progress=0.4)
                 output_dir = self._output_dir(job)
                 views = prepared.get("provider_views") or {}
+                resident = self.residency._residents.get("threed")
+                # 同役割の旧 Provider はロード前に外す。
+                if resident is not None and resident is not provider:
+                    await self.residency.adopt("threed", provider)
                 # Worker 型は generate 内で別プロセスとしてモデルを載せる。
                 await provider.load_model({"model_id": job.get("model_id")})
                 await self.residency.adopt("threed", provider)
@@ -158,6 +167,8 @@ class ThreeDGenerationManager:
                         "params": request.get("params") or {},
                     }
                 )
+                # Worker 終了前に使用量ピークを残す。既に落ちていても直前値を使う。
+                self.residency.note_usage("threed")
             finally:
                 # Worker 終了後に常駐記録を外し、次モデル用に VRAM を空ける。
                 try:
@@ -268,6 +279,10 @@ class ThreeDGenerationManager:
     ) -> dict[str, Any]:
         artifact = self.artifacts.get(artifact_id)
         source = Path(artifact["file_path"])
+        suffix = str(export_format or "").lower().lstrip(".")
+        if suffix not in {"fbx", "glb", "gltf", "obj"}:
+            raise ThreeDError(f"未対応の Export 形式です: {export_format}")
+        export_format = suffix
         version = self.artifacts.next_version(
             artifact.get("character_id"),
             export_format,
@@ -407,10 +422,11 @@ class ThreeDGenerationManager:
 
     def _output_dir(self, job: dict[str, Any]) -> Path:
         version = 1
-        if job.get("character_id"):
+        character_id = safe_storage_id(job.get("character_id"), "character_id")
+        if character_id:
             root = (
                 self.config.storage.characters
-                / str(job["character_id"])
+                / character_id
                 / "3d"
                 / "generated"
             )
@@ -418,6 +434,7 @@ class ThreeDGenerationManager:
             numbers = []
             for item in existing:
                 suffix = item.name[1:]
+                # v001 形式だけを版番号として数える。
                 if suffix.isdigit():
                     numbers.append(int(suffix))
             version = (max(numbers) if numbers else 0) + 1

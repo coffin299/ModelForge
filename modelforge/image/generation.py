@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 from modelforge.character.service import CharacterService
@@ -16,6 +17,7 @@ from modelforge.image.router import ProviderRouter
 from modelforge.lora.service import LoraService
 from modelforge.prompt.composer import PromptComposer
 from modelforge.prompt.schema import validate_prompt_payload
+from modelforge.threed.inputs import inspect_image
 
 
 class GenerationManager:
@@ -51,6 +53,10 @@ class GenerationManager:
     async def generate_now(self, request: dict[str, Any]) -> dict[str, Any]:
         provider_id = str(request.get("provider_id") or self.config.image.default_provider)
         provider = self.router.create(provider_id)
+        previous_id = self.residency.last_provider_ids.get("image")
+        # 切替前の Provider ID を残し、ロード前 eject に使う。
+        if previous_id:
+            self.residency.last_provider_ids["image:previous"] = previous_id
         # 後続の eject が同じ画像 Provider を外せるように記録する。
         self.residency.last_provider_ids["image"] = provider_id
         capabilities = await provider.get_capabilities()
@@ -59,10 +65,11 @@ class GenerationManager:
             capabilities,
         )
         identity_lock = {}
-        if request.get("character_id"):
+        character_id = str(request.get("character_id") or "").strip()
+        if character_id:
             # 存在しないキャラクターでは生成しない。
-            self.characters.get(str(request["character_id"]))
-            identity_lock = self.characters.get_locks(str(request["character_id"]))
+            self.characters.get(character_id)
+            identity_lock = self.characters.get_locks(character_id)
         llm_payload = request.get("llm_payload") or {}
         if llm_payload:
             # 未検証の LLM JSON は Provider へ渡さない。
@@ -100,6 +107,7 @@ class GenerationManager:
         try:
             # prepare 成功後に所有権を取る。失敗しても finally でロックを返す。
             owner = self.gpu.acquire("image")
+            self.residency.bind_owner(owner)
             status = await provider.get_status()
             if not status.get("available"):
                 raise ProviderError(
@@ -107,6 +115,10 @@ class GenerationManager:
                 )
             if self.jobs.is_cancelled(job_id):
                 raise ProviderError("画像生成はキャンセルされました。")
+            # 同役割の旧 Provider が残っていれば、ロード前に外す。
+            resident = self.residency._residents.get("image")
+            if resident is not None and resident is not provider:
+                await self.residency.adopt("image", provider)
             # 前回 eject 済みなら、ここで再ロードする。
             await provider.load_model({"checkpoint": request.get("checkpoint")})
             await self.residency.adopt("image", provider)
@@ -130,20 +142,33 @@ class GenerationManager:
             if request.get("reference_images") and not capabilities.get("reference_images"):
                 raise ProviderError("参照画像を適用できない Provider です。")
             result = await provider.generate(generate_request)
+            # 生成直後の使用量をピークとして残し、eject 判定に使う。
+            self.residency.note_usage("image")
             if self.jobs.is_cancelled(job_id):
                 await provider.cancel(job_id)
                 raise ProviderError("画像生成はキャンセルされました。")
+            image_path = result.get("image_path")
+            # 切断 PNG などを完成扱いにしない。
+            if image_path:
+                info = inspect_image(Path(image_path))
+                if not info.get("ok"):
+                    raise ProviderError("生成画像が壊れているか、途中で切れています。")
             result_id = new_id("result")
+            applied = (
+                bool(image_path)
+                and result.get("status") == "completed"
+            )
             metadata = {
                 "provider_id": provider_id,
                 "checkpoint": request.get("checkpoint"),
-                "vae": request.get("vae"),
+                # 画像が確定したときだけ適用済みとして記録する。
+                "vae": request.get("vae") if applied else None,
                 "seed": result.get("seed", request.get("seed")),
                 "steps": request.get("steps"),
                 "cfg": request.get("cfg"),
                 "width": request.get("width"),
                 "height": request.get("height"),
-                "lora_stack": prepared_loras["lora_stack"],
+                "lora_stack": prepared_loras["lora_stack"] if applied else [],
                 "positive_prompt": generate_request["positive_prompt"],
                 "negative_prompt": generate_request["negative_prompt"],
                 "warnings": composed["warnings"] + prepared_loras["warnings"],
@@ -187,6 +212,23 @@ class GenerationManager:
                     "ejected": bool(eject_event and eject_event.get("ejected", True)),
                     "event": eject_event,
                 }
+
+    async def start_job(self, request: dict[str, Any]) -> dict[str, Any]:
+        """ジョブを登録してバックグラウンド実行し、すぐ job_id を返す。"""
+        job_id = str(request.get("job_id") or new_id("job"))
+        provider_id = str(request.get("provider_id") or self.config.image.default_provider)
+        if self.db.get_job(job_id) is None:
+            self.db.insert_job(job_id, "image", provider_id, request)
+        payload = dict(request)
+        payload["job_id"] = job_id
+
+        async def runner(active_id: str) -> None:
+            # キャンセルされていなければ本生成を進める。
+            payload["job_id"] = active_id
+            await self.generate_now(payload)
+
+        self.jobs.start(job_id, runner)
+        return self.db.get_job(job_id) or {"job_id": job_id, "status": "queued"}
 
     async def cancel_active(self, job_id: str) -> dict[str, Any]:
         """実行中ジョブへキャンセルを伝え、Provider 側も止める。"""

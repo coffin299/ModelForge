@@ -5,6 +5,12 @@ This guide describes each ModelForge UI item in Japanese and English.
 
 画面は明るい背景、紫のアクセント、左サイドバー、上部タブで構成します。
 
+## Launch / 起動
+
+| Item / 項目 | 日本語 | English |
+| --- | --- | --- |
+| start.bat | Windows 用の起動バッチです。Python 3.11 以降が必要で、`.venv` があればそこから起動します。 | Windows launcher. Requires Python 3.11 or newer and uses `.venv` when present. |
+
 ## Navigation / 画面移動
 
 | Item / 項目 | 日本語 | English |
@@ -52,8 +58,12 @@ This guide describes each ModelForge UI item in Japanese and English.
 | 追加の指示 | 生成したい内容の説明です。 | Extra instructions for the shot. |
 | ネガティブプロンプトを自動生成 | Negative Prompt を自動で作ります。 | Builds the negative prompt automatically. |
 | ユーザー指定を最優先 | ユーザー入力を Composer で優先します。 | Keeps user-specified text first. |
-| 画像を生成 | 1 枚の画像を生成します。 | Generates one image. |
+| 画像を生成 | ジョブを開始し、完了まで待ちます。 | Starts a job and waits until it finishes. |
+| 生成をキャンセル | 実行中の画像ジョブを止めます。 | Cancels the running image job. |
 | 複数視点を生成 | 直前の画像を承認してから次方向を生成します。 | Generates the next view only after the previous image is approved. |
+| ビューを承認 | 現在の複数視点結果を承認します。 | Approves the current multi-view result. |
+| ビューを却下 | 現在の複数視点結果を却下し、対応 Reference の承認を外します。 | Rejects the current view and unapproves its Reference. |
+| 却下ビューを再生成 | 却下した方向を外して同じ方向を再生成します。 | Removes the rejected view and generates that direction again. |
 | LoRA設定 | 登録済み LoRA の強度と有効/無効を切り替えます。 | Sets LoRA weight and enable state. |
 | + LoRAを追加 | LoRA 管理画面を開きます。 | Opens LoRA management. |
 
@@ -85,6 +95,7 @@ This guide describes each ModelForge UI item in Japanese and English.
 | 3D Provider | Hunyuan3D-2mv は複数視点、Stable Fast 3D は単一画像の補助です。 | Hunyuan3D-2mv is multi-view. Stable Fast 3D is a single-image fallback. |
 | Front / Left / Right / Back | 承認済みの方向別入力画像パスです。 | Approved per-view input image paths. |
 | 入力を準備して検証 | 元画像を残して複製し、不足を警告します。 | Copies inputs without overwriting originals and warns about problems. |
-| 3Dを生成 | 3D メッシュを生成します。完成扱いは承認後です。 | Generates a 3D mesh. Review is still required. |
+| 3Dを生成 | ジョブを開始し、完了まで待ちます。完成扱いは承認後です。 | Starts a 3D job and waits until it finishes. Review is still required. |
+| キャンセル | 実行中の 3D ジョブを止めます。 | Cancels the running 3D job. |
 | Blender 実行ファイル | 自動検出できない場合の手動指定です。 | Manual Blender path if auto-detection fails. |
 | 編集モデルを再取り込み | 編集結果を版専用ディレクトリへ複製して登録します。原本は残します。 | Copies the edit into a versioned folder and keeps the original. |

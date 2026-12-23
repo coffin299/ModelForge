@@ -13,6 +13,9 @@ from modelforge.config import AppConfig
 from modelforge.errors import ThreeDError
 from modelforge.threed.meshutil import inspect_mesh
 
+# Export で受け付ける形式。
+ALLOWED_EXPORT_FORMATS = {"fbx", "glb", "gltf", "obj"}
+
 # Blender で扱いやすい初期値。軸変換は一度だけ適用する。
 DEFAULT_EXPORT_SETTINGS = {
     "apply_transform": True,
@@ -46,40 +49,77 @@ class MeshExporter:
         merged = dict(DEFAULT_EXPORT_SETTINGS)
         if settings:
             merged.update(settings)
+        suffix = export_format.lower().lstrip(".")
+        # パスに使える形式名だけを許可する。
+        if suffix not in ALLOWED_EXPORT_FORMATS:
+            raise ThreeDError(f"未対応の Export 形式です: {export_format}")
+        created_dir = False
         if output_dir.exists() and any(output_dir.iterdir()):
             raise ThreeDError(f"Export 先が既に存在します: {output_dir}")
-        output_dir.mkdir(parents=True, exist_ok=True)
-        textures_dir = output_dir / "textures"
-        packed = self._pack_textures(texture_paths or [], textures_dir)
-        suffix = export_format.lower().lstrip(".")
-        dest = output_dir / f"{output_dir.name}.{suffix}"
-        if dest.exists():
-            raise ThreeDError(f"Export 先ファイルが既に存在します: {dest}")
-        if source_path.suffix.lower() == f".{suffix}":
-            if source_path.resolve() != dest.resolve():
-                shutil.copy2(source_path, dest)
-        else:
-            self._convert(source_path, dest, suffix, merged)
-        stats = inspect_mesh(dest)
-        if not stats.get("has_mesh") or not stats.get("vertex_count"):
-            stats = self._verify_with_blender(dest, stats)
-        if not stats.get("has_mesh") or not stats.get("vertex_count"):
-            raise ThreeDError("Export 結果に有効なメッシュがありません。")
-        manifest = {
-            "source": str(source_path),
-            "output": str(dest),
-            "format": suffix,
-            "settings": merged,
-            "textures": packed,
-            "stats": stats,
-        }
-        manifest_path = output_dir / "manifest.json"
-        manifest_path.write_text(
-            json.dumps(manifest, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        self._verify_textures(dest, packed)
-        return manifest
+        try:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            created_dir = True
+            textures_dir = output_dir / "textures"
+            packed = self._pack_textures(texture_paths or [], textures_dir)
+            dest = output_dir / f"{output_dir.name}.{suffix}"
+            if dest.exists():
+                raise ThreeDError(f"Export 先ファイルが既に存在します: {dest}")
+            if source_path.suffix.lower() == f".{suffix}":
+                if source_path.resolve() != dest.resolve():
+                    self._copy_mesh(source_path, dest)
+            else:
+                self._convert(source_path, dest, suffix, merged)
+            stats = inspect_mesh(dest)
+            if not stats.get("has_mesh") or not stats.get("vertex_count"):
+                stats = self._verify_with_blender(dest, stats)
+            if not stats.get("has_mesh") or not stats.get("vertex_count"):
+                raise ThreeDError("Export 結果に有効なメッシュがありません。")
+            manifest = {
+                "source": str(source_path),
+                "output": str(dest),
+                "format": suffix,
+                "settings": merged,
+                "textures": packed,
+                "stats": stats,
+            }
+            manifest_path = output_dir / "manifest.json"
+            manifest_path.write_text(
+                json.dumps(manifest, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            self._verify_textures(dest, packed)
+            return manifest
+        except Exception:
+            # 失敗した出力ディレクトリを残すと再試行できない。
+            if created_dir and output_dir.exists():
+                shutil.rmtree(output_dir, ignore_errors=True)
+            raise
+
+    def _copy_mesh(self, source_path: Path, dest: Path) -> None:
+        """同形式コピー。glTF は外部 buffer / image も一緒に置く。"""
+        shutil.copy2(source_path, dest)
+        if source_path.suffix.lower() != ".gltf":
+            return
+        payload = json.loads(source_path.read_text(encoding="utf-8"))
+        changed = False
+        for key in ("buffers", "images"):
+            for item in payload.get(key) or []:
+                uri = str(item.get("uri") or "")
+                if not uri or uri.startswith("data:"):
+                    continue
+                source_ref = (source_path.parent / uri).resolve()
+                if not source_ref.is_file():
+                    raise ThreeDError(f"glTF の外部参照がありません: {uri}")
+                target_name = Path(uri).name
+                target = dest.parent / target_name
+                if source_ref != target.resolve():
+                    shutil.copy2(source_ref, target)
+                # 出力先では同じフォルダのファイル名だけを参照する。
+                if item.get("uri") != target_name:
+                    item["uri"] = target_name
+                    changed = True
+        if changed:
+            dest.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
     def _pack_textures(
         self,

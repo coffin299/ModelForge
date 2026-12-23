@@ -62,7 +62,7 @@ class ComfyUIImageProvider(ImageGenerationProvider):
     async def get_capabilities(self) -> dict[str, Any]:
         return {
             "txt2img": True,
-            "img2img": True,
+            "img2img": False,
             "lora": True,
             "vae": True,
             "cancel": True,
@@ -137,11 +137,13 @@ class ComfyUIImageProvider(ImageGenerationProvider):
             model_src = [node_id, 0]
             clip_src = [node_id, 1]
         if request.get("vae"):
-            workflow["20"] = {
+            vae_id = str(next_id)
+            next_id += 1
+            workflow[vae_id] = {
                 "class_type": "VAELoader",
                 "inputs": {"vae_name": str(request["vae"])},
             }
-            vae_src = ["20", 0]
+            vae_src = [vae_id, 0]
         workflow["6"] = {
             "class_type": "CLIPTextEncode",
             "inputs": {
@@ -194,13 +196,20 @@ class ComfyUIImageProvider(ImageGenerationProvider):
         if not prompt_id:
             raise ProviderError("ComfyUI が prompt_id を返しませんでした。")
         job_id = str(request.get("job_id") or prompt_id)
-        # 完了待ちは簡易ポーリング。履歴が来るまで結果パスは未確定。
-        history = await asyncio.to_thread(self._request, "GET", f"/history/{prompt_id}")
+        history: dict[str, Any] = {}
+        # 完了するまで待ち、途中で /free しない。
+        for _ in range(max(1, self.timeout_seconds)):
+            history = await asyncio.to_thread(self._request, "GET", f"/history/{prompt_id}")
+            if prompt_id in history:
+                break
+            await asyncio.sleep(1)
+        if prompt_id not in history:
+            raise ProviderError("ComfyUI の生成がタイムアウトしました。")
         result = {
             "job_id": job_id,
             "provider_job_id": prompt_id,
-            "status": "submitted" if prompt_id not in history else "completed",
-            "progress": 0.0 if prompt_id not in history else 1.0,
+            "status": "completed",
+            "progress": 1.0,
             "image_path": None,
             "provider_id": self.provider_id,
             "history": history.get(prompt_id),

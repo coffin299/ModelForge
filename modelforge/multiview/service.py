@@ -29,6 +29,11 @@ class MultiViewService:
         self.validator = ViewValidator()
 
     def create_session(self, character_id: str | None = None) -> dict[str, Any]:
+        cleaned = str(character_id or "").strip() or None
+        # 存在しないキャラクターではセッションを作らない。
+        if cleaned:
+            self.characters.get(cleaned)
+        character_id = cleaned
         session_id = new_id("mview")
         plan = self.planner.plan()
         now = utc_now()
@@ -88,6 +93,9 @@ class MultiViewService:
         ]
         payload = dict(request)
         payload["view_id"] = next_view["view_id"]
+        # セッションのキャラクターを生成へ引き継ぐ。
+        if not str(payload.get("character_id") or "").strip() and session.get("character_id"):
+            payload["character_id"] = session["character_id"]
         llm_payload = request.get("llm_payload") or {}
         views = llm_payload.get("views") if isinstance(llm_payload, dict) else None
         # Planner 出力があれば、そのビュー専用プロンプトを使う。
@@ -98,7 +106,15 @@ class MultiViewService:
                 f"{request.get('positive_prompt', '')}, {next_view['camera_angle']}, "
                 f"{next_view['framing']}"
             ).strip(", ")
-        payload["reference_images"] = approved_refs
+        provider_id = str(
+            payload.get("provider_id") or self.generation.config.image.default_provider
+        )
+        capabilities = await self.generation.router.create(provider_id).get_capabilities()
+        # 参照画像を受けられない Provider へは渡さない。
+        if capabilities.get("reference_images"):
+            payload["reference_images"] = approved_refs
+        else:
+            payload.pop("reference_images", None)
         generated = await self.generation.generate_now(payload)
         validation = self.validator.validate(generated.get("image_path"), next_view)
         result_id = new_id("mvres")
@@ -137,18 +153,28 @@ class MultiViewService:
         )
         if row is None:
             raise JobError(f"結果が見つかりません: {result_id}")
+        # 同じ結果の再承認は状態だけ揃える。
         self.db.execute(
             "UPDATE multiview_results SET approved = ? WHERE result_id = ?",
             (1 if approved else 0, result_id),
         )
         session = self.get_session(row["session_id"])
-        if approved and session.get("character_id") and row.get("image_path"):
-            self.characters.add_reference(
-                session["character_id"],
-                row["image_path"],
-                view_id=row["view_id"],
-                approved=True,
-            )
+        if session.get("character_id") and row.get("image_path"):
+            if approved:
+                self.characters.add_reference(
+                    session["character_id"],
+                    row["image_path"],
+                    view_id=row["view_id"],
+                    approved=True,
+                )
+            else:
+                # 却下したら、承認済み Reference としても使わない。
+                self.characters.set_references_approved_by_path(
+                    session["character_id"],
+                    row["image_path"],
+                    False,
+                    view_id=row["view_id"],
+                )
         row["approved"] = 1 if approved else 0
         return row
 
@@ -162,6 +188,15 @@ class MultiViewService:
             raise JobError(f"結果が見つかりません: {result_id}")
         if row.get("approved") not in {0, False}:
             raise JobError("却下済みのビューだけ再生成できます。")
+        session = self.get_session(row["session_id"])
+        if session.get("character_id") and row.get("image_path"):
+            # 再生成前に、以前の承認済み Reference を無効化する。
+            self.characters.set_references_approved_by_path(
+                session["character_id"],
+                row["image_path"],
+                False,
+                view_id=row["view_id"],
+            )
         self.db.execute(
             "DELETE FROM multiview_results WHERE result_id = ?",
             (result_id,),
