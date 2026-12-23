@@ -268,7 +268,7 @@ async function loadModels() {
     if (item.model_type === "vae") vaes.push(value);
     else if (item.model_type === "gguf") llms.push(value);
     // LoRA などは Checkpoint 一覧へ混ぜない。
-    else if (["lora", "embedding", "controlnet"].includes(item.model_type)) continue;
+    else if (["lora", "embedding", "controlnet", "other"].includes(item.model_type)) continue;
     else checkpoints.push(value);
   }
   for (const item of remote) {

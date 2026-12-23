@@ -62,6 +62,7 @@ class ImageRuntimeConfig:
     llm_model_name: str
     llm_model_path: str | None
     llm_timeout_seconds: int
+    llm_context_size: int
     db_path: Path
 
 
@@ -226,6 +227,10 @@ def load_config(root: Path | None = None) -> AppConfig:
     prompt_raw = raw.get("prompt") or {}
     # 既定は Character Sheet Planner の v2。
     prompt_version = str(prompt_raw.get("system_prompt_version", "v2"))
+    # 0 は llama.cpp の既定（モデル最大長）に任せる。
+    llm_context_size = int(llm_raw.get("context_size", 16384))
+    if llm_context_size < 0:
+        raise ConfigError("llm.context_size は 0 以上にしてください。")
     image = ImageRuntimeConfig(
         default_provider=_current_provider(
             env_or_default(
@@ -264,7 +269,8 @@ def load_config(root: Path | None = None) -> AppConfig:
             str(llm_raw.get("model_path") or ""),
         )
         or None,
-        llm_timeout_seconds=int(llm_raw.get("timeout_seconds", 120)),
+        llm_timeout_seconds=int(llm_raw.get("timeout_seconds", 300)),
+        llm_context_size=llm_context_size,
         db_path=(storage.runtime / "modelforge.sqlite3").resolve(),
     )
     threed_raw = raw.get("threed") or {}

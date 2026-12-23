@@ -96,6 +96,8 @@ py -3.11 -m modelforge info hunyuan3d-2mv
 
 - 画像生成はジョブとして開始し、実行中にキャンセルできます
 - Checkpoint / VAE / LLM は一覧選択かパス入力で指定し、次回起動時に復元します
+- ローカル Diffusers の Checkpoint は SD 1.5 / SDXL の単一ファイル（`.safetensors` / `.ckpt`）です。アプリには含まれないため、利用者が用意して `models` に置きます。Stable Fast 3D などの 3D モデルは一覧に出さず、指定しても理由を示して断ります
+- このアプリが起動する llama-server のコンテキスト長は `configs/default.yaml` の `llm.context_size`（既定 16384、0 はモデル最大長）です。大きすぎると VRAM が溢れて生成が極端に遅くなります。応答待ちの上限は `llm.timeout_seconds`（既定 300 秒）です
 - 設定画面でローカル推論エンジンを導入すると、Forge や外部 llama.cpp が無くても Diffusers 画像生成と GGUF の LLM 推論ができます
 - エンジンの取得は GitHub の許可ホストだけを使い、SHA-256 とサイズが一致した llama.cpp だけを展開します。pip は推移的依存まで版と SHA-256 を固定した配布物だけを PyPI（GPU 版 torch は download.pytorch.org）から入れ、`PIP_*` 環境変数と pip 設定ファイルは使いません。社内ミラーは使えません。プロキシと CA の環境変数は引き継ぎ、実際の経路を同意欄に表示します
 - エンジン導入はキャンセルでき、2 時間で打ち切ります。失敗やキャンセル時は元の llama.cpp と Diffusers 環境へ戻します。ただし llama.cpp の更新後に Diffusers が失敗した場合、llama.cpp は更新されたままになり、エラーでそう知らせます

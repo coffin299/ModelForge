@@ -50,7 +50,7 @@ This guide describes each ModelForge UI item in Japanese and English.
 | 参照画像（6方向） | 正面、斜め、左右、背面、顔の参照を表示します。 | Shows front, three-quarter, side, back, and face references. |
 | 全て確認 | 参照画像を再読み込みします。 | Reloads reference images. |
 | 生成モデル | 画像生成 Provider です。ローカル Diffusers はこのアプリが Worker を起動します。Forge などは起動済み URL に接続します。 | Image provider. Local Diffusers starts a worker in this app. Forge and similar tools connect to a URL you start. |
-| Checkpoint | 画像生成モデルのファイルパスです。一覧から選ぶか直接入力し、選択内容を保存します。名前指定は対応拡張子が必須です。削除済みパスや不正値は空に戻します。 | Image checkpoint file path. Pick from the list or type a path. Name-only values must use a supported suffix. The selection is saved. Missing or invalid saved paths are cleared. |
+| Checkpoint | 画像生成モデルのファイルパスです。一覧から選ぶか直接入力し、選択内容を保存します。名前指定は対応拡張子が必須です。削除済みパスや不正値は空に戻します。ローカル Diffusers は SD 1.5 / SDXL の単一ファイルが必要で、3D モデルは一覧に出しません。 | Image checkpoint file path. Pick from the list or type a path. Name-only values must use a supported suffix. The selection is saved. Missing or invalid saved paths are cleared. Local Diffusers needs a single-file SD 1.5 / SDXL checkpoint; 3D models are not listed. |
 | VAE | VAE のファイルパスです。未指定でも構いません。名前指定は対応拡張子が必須です。保存失敗時は理由を表示します。 | Optional VAE file path. Name-only values must use a supported suffix. Save failures show the reason. |
 | LLMモデル | GGUF のファイルパスです。名前指定は `.gguf` 必須です。選択内容を保存します。外部サーバが無ければ、このアプリが llama-server を起動します。外部サーバは、このファイル名（未指定なら `llm.model_name`）を `/models` で返す場合だけ使います。 | GGUF file path. Name-only values must end with `.gguf`. The selection is saved. If no external server is running, this app starts llama-server. An external server is used only when its `/models` lists this file name (or `llm.model_name` when unset). |
 | 解像度 | 生成画像の幅と高さです。 | Generated image width and height. |

@@ -235,7 +235,14 @@ class LlamaRuntime:
             str(port),
             "-ngl",
             gpu_layers,
+            # このアプリは 1 件ずつ送るので、スロットは 1 つにする。
+            "-np",
+            "1",
         ]
+        context_size = config.image.llm_context_size
+        # 未指定だとモデル最大長の KV キャッシュで VRAM が溢れ、極端に遅くなる。
+        if context_size:
+            command += ["-c", str(context_size)]
         log_path = config.storage.runtime / "engines" / "llama-server.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_handle = log_path.open("a", encoding="utf-8")

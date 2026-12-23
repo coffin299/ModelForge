@@ -35,7 +35,10 @@ llm:
   model_name: Qwen3.5-9B-The-Defiant-Fable-Uncensored-Heretic-NEO-IMATRIX-MAX-MTP
   base_url: http://127.0.0.1:8080/v1
   model_path: null
-  timeout_seconds: 120
+  timeout_seconds: 300
+  # このアプリが起動する llama-server のコンテキスト長。0 はモデル最大長。
+  # 大きすぎると VRAM が溢れて生成が極端に遅くなる。
+  context_size: 16384
   # 実測できるとき、LLM 開始前に確保したい空き VRAM の下限。
   required_free_mb: 256
 

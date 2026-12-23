@@ -72,7 +72,8 @@ modelforge/
 
 - forge: 外部 Forge API
 - comfyui: 外部 ComfyUI API。Workflow は Adapter 内
-- diffusers: 独立 Worker。未導入なら明確に失敗。導入後は選択 Checkpoint から txt2img する
+- diffusers: 独立 Worker。未導入なら明確に失敗。導入後は選択 Checkpoint から txt2img する。SD 1.5 / SDXL の単一ファイルに対応する。SDXL 用クラスで読んで第 2 テキストエンコーダが無ければ SD 1.5 系として読み直す。safetensors のキーに `model.diffusion_model.` が無いファイル（3D モデルなど）は一覧に出さず、Worker を起動する前に断る
+- 自分で起動する llama-server は `-np 1` と `-c llm.context_size`（既定 16384、0 はモデル最大長）を指定する。未指定だとモデル最大長の KV キャッシュで VRAM が溢れる
 - cloud: インターフェースと Capability。具体サービスは未接続の Adapter
 - LLM: llama.cpp OpenAI 互換 API
 - 画像 Checkpoint / VAE と LLM GGUF はファイルパスで指定し、`runtime/ui_prefs.json` に保存する。削除済みの保存パスは空へ落とし、未指定項目は再検証しない。LLM の名前指定は `.gguf` 必須。画像の名前指定は対応拡張子必須。手編集の不正値は GET で空へ落とす。保存失敗は UI に理由を出す

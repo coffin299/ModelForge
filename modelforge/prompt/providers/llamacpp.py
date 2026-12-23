@@ -286,5 +286,18 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
             response.raise_for_status()
             data = response.json()
             return str(data["choices"][0]["message"]["content"])
+        except requests.Timeout as exc:
+            raise ProviderError(
+                "LLM プロンプトエンハンスに失敗しました。"
+                f"{self.timeout_seconds} 秒以内に応答がありません。"
+                " llm.context_size を小さくするか llm.timeout_seconds を延ばしてください。"
+            ) from exc
+        except requests.HTTPError as exc:
+            # コンテキスト超過などの理由はサーバの本文にあるので、伏せ字にして添える。
+            body = redact_text(str(exc.response.text or "")[:300])
+            raise ProviderError(
+                "LLM プロンプトエンハンスに失敗しました。"
+                f"HTTP {exc.response.status_code}: {body}"
+            ) from exc
         except (requests.RequestException, KeyError, IndexError, TypeError) as exc:
             raise ProviderError("LLM プロンプトエンハンスに失敗しました。") from exc

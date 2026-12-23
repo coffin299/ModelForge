@@ -15,6 +15,7 @@ from modelforge.config import load_config
 from modelforge.engines.llama_runtime import diffusers_python
 from modelforge.errors import ProviderError
 from modelforge.image.providers.base import ImageGenerationProvider
+from modelforge.image.scan import lacks_diffusion_weights
 from modelforge.threed.providers.worker import (
     cancel_worker,
     run_worker_job,
@@ -142,6 +143,14 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         payload = dict(request)
         payload["output_path"] = str(output_path)
+        checkpoint = Path(str(request.get("checkpoint") or ""))
+        # 3D モデルなどは、Worker の難解なエラーになる前に理由を示して断る。
+        if checkpoint.is_file() and lacks_diffusion_weights(checkpoint):
+            raise ProviderError(
+                "指定されたファイルは Stable Diffusion の Checkpoint ではありません"
+                f"（3D モデルは使えません）: {checkpoint}。"
+                " SD 1.5 / SDXL の単一ファイル Checkpoint を指定してください。"
+            )
         python = self._python()
         cancel_event = threading.Event()
         future = _EXECUTOR.submit(

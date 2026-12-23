@@ -182,18 +182,22 @@ def _load_pipeline(
 ) -> Any:
     """SDXL を先に試し、駄目なら SD1.5 系として読む。"""
     try:
-        return sdxl_cls.from_single_file(
+        pipe = sdxl_cls.from_single_file(
             str(checkpoint),
             torch_dtype=dtype,
             safety_checker=None,
         )
+        # SD1.5 も SDXL 用クラスで例外なく読めてしまうので、第 2 エンコーダの有無で見分ける。
+        if getattr(pipe, "text_encoder_2", None) is not None:
+            return pipe
     except Exception:
         # SDXL として読めないファイルは通常の Stable Diffusion として読む。
-        return sd_cls.from_single_file(
-            str(checkpoint),
-            torch_dtype=dtype,
-            safety_checker=None,
-        )
+        pass
+    return sd_cls.from_single_file(
+        str(checkpoint),
+        torch_dtype=dtype,
+        safety_checker=None,
+    )
 
 
 if __name__ == "__main__":
