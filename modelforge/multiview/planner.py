@@ -50,6 +50,8 @@ DEFAULT_VIEWS = (
         "required_features": ["silhouette", "outfit"],
         "view_prompt": "from side, side view, profile, facing right",
         "view_negative": "front view, from behind, looking at viewer",
+        # モデルは向きの左右を守れないことが多いので、左側面の反転でも作れる。
+        "mirror_of": "left_side",
     },
     {
         "view_id": "back",

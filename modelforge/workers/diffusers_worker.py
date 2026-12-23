@@ -15,9 +15,22 @@ _MAX_LORAS = 8
 
 
 def main(argv: list[str] | None = None) -> int:
-    """status または generate を処理する。"""
+    """status、generate、mirror などを処理する。"""
     args = argv if argv is not None else sys.argv[1:]
     command = args[0] if args else "status"
+    # 左右反転は画像処理だけなので、時間のかかる torch を読み込まない。
+    if command == "mirror":
+        try:
+            # 元画像と出力先は標準入力の JSON で受け取る。
+            payload = json.loads(sys.stdin.read() or "{}")
+            mirror_image(Path(payload["source"]), Path(payload["output_path"]))
+        except Exception as exc:
+            # 失敗理由は成功したふりをせず stderr へ出す。
+            print(str(exc), file=sys.stderr)
+            return 3
+        # 呼び出し元は終了コードで成否を判断する。
+        print("mirrored")
+        return 0
     try:
         import diffusers  # noqa: F401
         import torch  # noqa: F401
@@ -195,6 +208,16 @@ def square_reference(path: Path) -> Any:
     # 透過部分は白の背景を残す。
     canvas.paste(image, offset, image)
     return canvas.convert("RGB")
+
+
+def mirror_image(source: Path, destination: Path) -> None:
+    """左右反転した画像を別ファイルへ書く。元画像は変更しない。"""
+    from PIL import Image, ImageOps
+
+    # 元画像を開き、反転結果だけを出力先へ保存する。
+    with Image.open(source) as image:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        ImageOps.mirror(image).save(destination)
 
 
 def apply_loras(pipe: Any, loras: list[dict[str, Any]]) -> None:

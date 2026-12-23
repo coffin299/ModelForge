@@ -39,6 +39,30 @@ py -3.11 -m modelforge download hunyuan3d-2mv --accept-license --allow-disabled
 
 認証が必要なモデルでは、環境変数 `HF_TOKEN` または `HUGGINGFACE_HUB_TOKEN` を使います。初回起動画面と設定画面から GUI 保存できます。トークンをソースや registry に書かないでください。
 
+### Hunyuan3D の実行環境（Windows / NVIDIA GPU）
+
+モデルの取得だけでは 3D 生成できません。公式ソースと専用の Python 環境が必要です。ModelForge は自動で作らないので、手動で用意します（PowerShell）。場所はアプリのフォルダ外なら任意です。
+
+```powershell
+git clone --depth 1 https://github.com/Tencent-Hunyuan/Hunyuan3D-2.git "$HOME\Hunyuan3D-2"
+py -3.11 -m venv "$HOME\Hunyuan3D-2\.venv"
+$py = "$HOME\Hunyuan3D-2\.venv\Scripts\python.exe"
+& $py -m pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
+& $py -m pip install diffusers==0.32.2 transformers==4.48.3 accelerate einops omegaconf tqdm numpy pillow pyyaml safetensors huggingface_hub opencv-python scikit-image trimesh pymeshlab
+& $py -B -c "import sys; sys.path.insert(0, r'$HOME\Hunyuan3D-2'); from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline; print('OK')"
+```
+
+最後に `OK` と出たら、設定画面で次の 2 つを保存します。
+
+| 項目 | 値 |
+| --- | --- |
+| Hunyuan3D Python | `C:\Users\<ユーザー名>\Hunyuan3D-2\.venv\Scripts\python.exe` |
+| Hunyuan3D Root | `C:\Users\<ユーザー名>\Hunyuan3D-2` |
+
+- 上の依存は形状生成に必要な分だけです。公式の `requirements.txt` にあるテクスチャ生成やデモ用の依存は入れません
+- 背景は除去しません。参照画像は白か無地の背景にします
+- この手順の実機確認はしていません
+
 ### 注意事項
 
 - `.ckpt` は pickle を含むため、既定取得対象にしていません

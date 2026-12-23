@@ -103,6 +103,8 @@ class GenerateRequest(BaseModel):
     # キャラクターの承認済み参照に似せて生成する。
     use_reference: bool = False
     reference_scale: float = Field(0.5, ge=0, le=1)
+    # 複数視点の右側面を、左側面の左右反転で作る。
+    mirror_side: bool = False
 
 
 class CharacterCreateRequest(BaseModel):

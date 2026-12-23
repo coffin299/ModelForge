@@ -46,7 +46,11 @@ class Hunyuan3DProvider(ThreeDGenerationProvider):
             return {
                 "provider_id": self.provider_id,
                 "available": False,
-                "detail": "MODELFORGE_HUNYUAN3D_PYTHON が未設定です。",
+                "detail": (
+                    "MODELFORGE_HUNYUAN3D_PYTHON が未設定です。"
+                    "docs/models/README.md の「Hunyuan3D の実行環境」の手順で用意し、"
+                    "設定画面の「Hunyuan3D Python」と「Hunyuan3D Root」を指定してください。"
+                ),
             }
         try:
             extra_env = {

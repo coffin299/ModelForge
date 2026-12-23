@@ -14,6 +14,7 @@ from modelforge.errors import JobError, ProviderError
 from modelforge.gpu.manager import GpuResourceManager
 from modelforge.gpu.residency import ModelResidencyController
 from modelforge.image.jobs import JobScheduler
+from modelforge.image.providers.diffusers_provider import DiffusersWorkerProvider
 from modelforge.image.router import ProviderRouter
 from modelforge.lora.service import LoraService
 from modelforge.prompt.composer import PromptComposer
@@ -313,6 +314,54 @@ class GenerationManager:
         if cancelled_by_task:
             raise ProviderError("画像生成はキャンセルされました。")
         return result
+
+    async def mirror_result(self, source_path: str) -> dict[str, Any]:
+        """画像を左右反転し、新しい生成結果として残す。GPU は使わない。"""
+        source = Path(source_path)
+        # 元画像が消えていれば、反転できないと伝える。
+        if not source.is_file():
+            raise ProviderError(f"反転する元の画像がありません: {source}")
+        job_id = new_id("job")
+        destination = self.config.storage.generated / job_id / "result.png"
+        # 通常の生成と同じく、ジョブ履歴に残す。
+        self.db.insert_job(job_id, "image", "diffusers", {"mirrored_from": str(source)})
+        try:
+            mirrorer = DiffusersWorkerProvider(self.config.storage.generated)
+            await mirrorer.mirror(source, destination)
+        except Exception as exc:
+            self.db.update_job(job_id, status="failed", error_message=str(exc))
+            raise
+        metadata = {
+            "provider_id": "diffusers",
+            "mirrored_from": str(source),
+            # 反転で作ったことを、結果にも残す。
+            "warnings": ["左右反転で作った画像です。左右非対称の装飾は逆になります。"],
+        }
+        result_id = new_id("result")
+        self.db.execute(
+            """
+            INSERT INTO generation_results (
+                result_id, job_id, image_path, metadata_json, approved, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                result_id,
+                job_id,
+                str(destination),
+                json.dumps(metadata, ensure_ascii=False),
+                None,
+                utc_now(),
+            ),
+        )
+        self.db.update_job(job_id, status="completed", progress=1.0)
+        # 通常の生成結果と同じ形で返す。
+        return {
+            "job_id": job_id,
+            "status": "completed",
+            "image_path": str(destination),
+            "result_id": result_id,
+            "metadata": metadata,
+        }
 
     def _reference_for_view(self, character_id: str, view_id: str) -> str:
         """その方向の承認済み参照を返す。無ければ正面の参照を使う。"""

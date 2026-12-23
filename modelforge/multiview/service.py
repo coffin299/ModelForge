@@ -11,6 +11,7 @@ from modelforge.errors import JobError
 from modelforge.image.generation import GenerationManager
 from modelforge.multiview.planner import ViewPlanner
 from modelforge.multiview.validator import ViewValidator
+from modelforge.threed.inputs import VIEW_FILE_NAMES
 
 
 class MultiViewService:
@@ -99,16 +100,57 @@ class MultiViewService:
             raise JobError(
                 f"不明なビューです: {view_id}" if view_id else "すべてのビューが生成済みです。"
             )
-        approved_refs = [
-            item["image_path"]
-            for item in session["results"]
-            if item.get("approved") and item.get("image_path")
-        ]
         payload = dict(request)
         payload["view_id"] = next_view["view_id"]
         # セッションのキャラクターを生成へ引き継ぐ。
         if not str(payload.get("character_id") or "").strip() and session.get("character_id"):
             payload["character_id"] = session["character_id"]
+        # 反対側の側面は、指定があればプロンプトではなく左右反転で作る。
+        if payload.get("mirror_side") and next_view.get("mirror_of"):
+            source = self._mirror_source(
+                session, next_view["mirror_of"], payload.get("character_id")
+            )
+            generated = await self.generation.mirror_result(source)
+        else:
+            generated = await self._generate_view(session, next_view, payload)
+        return self._record_view(session_id, next_view, generated)
+
+    def _mirror_source(
+        self,
+        session: dict[str, Any],
+        view_id: str,
+        character_id: str | None,
+    ) -> str:
+        """反転元を返す。このセッションの結果を優先し、無ければ承認済み参照を使う。"""
+        # 作り直した場合は、新しい方を反転する。却下した画像は使わない。
+        for item in reversed(session["results"]):
+            usable = item.get("approved") not in {0, False} and item.get("image_path")
+            if item["view_id"] == view_id and usable:
+                return str(item["image_path"])
+        references = (
+            self.characters.list_references(str(character_id)) if character_id else []
+        )
+        # left と left_side のような別名は、同じ方向として扱う。
+        for item in references:
+            same = VIEW_FILE_NAMES.get(str(item.get("view_id"))) == VIEW_FILE_NAMES[view_id]
+            if item.get("approved") and same:
+                return str(item["image_path"])
+        raise JobError(
+            "右側面は左側面を左右反転して作ります。先に「左側面」を生成してください。"
+        )
+
+    async def _generate_view(
+        self,
+        session: dict[str, Any],
+        next_view: dict[str, Any],
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """向きの指定を付けて、画像を生成する。"""
+        approved_refs = [
+            item["image_path"]
+            for item in session["results"]
+            if item.get("approved") and item.get("image_path")
+        ]
         # 向きの指定は、切り捨てられないよう Composer が先頭へ入れる。
         payload["view_prompt"] = next_view.get("view_prompt") or (
             f"{next_view['camera_angle']}, {next_view['framing']}"
@@ -123,7 +165,15 @@ class MultiViewService:
             payload["reference_images"] = approved_refs
         else:
             payload.pop("reference_images", None)
-        generated = await self.generation.generate_now(payload)
+        return await self.generation.generate_now(payload)
+
+    def _record_view(
+        self,
+        session_id: str,
+        next_view: dict[str, Any],
+        generated: dict[str, Any],
+    ) -> dict[str, Any]:
+        """作った画像を、そのビューの結果として残す。"""
         validation = self.validator.validate(generated.get("image_path"), next_view)
         result_id = new_id("mvres")
         self.db.execute(

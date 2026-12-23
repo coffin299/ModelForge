@@ -37,7 +37,7 @@ Checkpoint / VAE / LLM はファイルパスで指定し、選択内容を保存
 - LoRA 学習には `MODELFORGE_LORA_TRAINER` で指定する外部 Worker が必要です。未設定なら学習は失敗します
 - クラウドの具体サービス Adapter は未接続です
 - 参照画像の属性は自動確定しません
-- Hunyuan3D / Stable Fast 3D は独立 Worker 環境が必要です。本体へ torch などは入れません
+- Hunyuan3D / Stable Fast 3D は独立 Worker 環境が必要です。本体へ torch などは入れません。Hunyuan3D の用意手順は [docs/models/README.md](docs/models/README.md) にあります
 - Blender はユーザー所有の実行ファイルを使います
 - VRM 出力と Rigging は将来拡張です
 
@@ -109,6 +109,7 @@ py -3.11 -m modelforge info hunyuan3d-2mv
 - llama-server を停止できない、または Diffusers の生成が実行中のときは Eject 成功にせず、次のモデルを載せません
 - Diffusers の入力は幅と高さ 64〜2048（8 の倍数）、steps 1〜150、CFG 0〜30、LoRA 8 個までです
 - 複数視点は、方向ボタン（正面・斜め前・左側面・右側面・背面・顔アップ）で 1 枚ずつ、または「全部生成」でまとめて作ります。向きの指定はプロンプトの先頭に入ります
+- 右側面は、左右が同じ向きになりやすいので、左側面を左右反転して作ります（チェックを外すと向きの指定で生成します）
 - 「参照画像に似せる」は IP-Adapter を使い、正面の参照画像（方向の枠に画像があればそれ）に似せます。ローカル Diffusers と参照用モデル（約 3.5 GB、画面から同意して取得）が必要です。見た目の一致は保証しません
 - 解像度の既定は立ち絵向けの 832 × 1216 です
 - 3D 入力には承認済み画像だけを使います

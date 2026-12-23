@@ -1165,6 +1165,7 @@ async function generateViews(pickViews) {
     await saveModelPrefs();
     // 全方向を同じ設定と Seed でそろえるため、開始時の内容を使い回す。
     const body = imageRequestBody();
+    body.mirror_side = document.getElementById("mirrorSide").checked;
     // キャラクターを選び直したら、その参照を使う新しいセッションにする。
     if (!state.sessionId || state.sessionCharacterId !== state.characterId) await createViewSession();
     const session = await api(`/api/multiview/sessions/${state.sessionId}`);

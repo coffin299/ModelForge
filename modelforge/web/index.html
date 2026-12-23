@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ModelForge</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261223m">
+  <link rel="stylesheet" href="/static/styles.css?v=20261223n">
 </head>
 <body>
   <div class="app">
@@ -210,6 +210,9 @@
                   <button class="ghost view-btn" data-view="back">背面</button>
                   <button class="ghost view-btn" data-view="face_closeup">顔アップ</button>
                   <button class="primary" id="multiviewBtn">全部生成</button>
+                </div>
+                <div class="row">
+                  <label><input id="mirrorSide" type="checkbox" checked> 右側面は左側面を左右反転して作る</label>
                 </div>
                 <div class="progress-block" id="imageProgressBlock">
                   <div class="progress-label" id="imageProgressLabel">待機中</div>
@@ -423,6 +426,7 @@
             <p>低 VRAM 環境では、使用後にモデルを eject してから次のモデルを読み込みます。</p>
             <p>Eject に失敗した場合は次のモデルを載せず、手動で外せるまで停止します。</p>
             <p>方向ボタンはその向きの 1 枚を、「全部生成」は 6 方向を続けて作ります。3D 入力には承認した画像だけを使います。</p>
+            <p>右側面は左側面を左右反転して作ります。片側だけの髪飾りなどがある場合は、チェックを外すと向きの指定で生成します。</p>
             <p>「参照画像に似せる」を付けると、正面の参照画像（その方向の枠に画像があればそれ）に似せて生成します。参照用モデル（約 3.5 GB）の取得が必要です。</p>
             <p>画像生成の右側にある生成アセットを参照画像の枠へドラッグすると、その方向の承認済み参照になり、3D 生成の入力に入ります。枠の × で外せます（画像は削除しません）。</p>
             <p>生成アセットの「一覧から除外」は表示から隠すだけで、「除外した画像を表示」から戻せます。「画像を削除」は画像ファイルを消し、その画像を使う参照も外します。元に戻せません。</p>
@@ -499,6 +503,6 @@
       }
     }
   </script>
-  <script type="module" src="/static/app.js?v=20261223m"></script>
+  <script type="module" src="/static/app.js?v=20261223n"></script>
 </body>
 </html>

@@ -18,6 +18,7 @@ from modelforge.image.providers.base import ImageGenerationProvider
 from modelforge.image.scan import lacks_diffusion_weights
 from modelforge.threed.providers.worker import (
     cancel_worker,
+    run_worker,
     run_worker_job,
     worker_process_state,
 )
@@ -207,6 +208,21 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
                 + (f" {detail}" if detail else "")
             )
         return json.loads(completed.stdout)
+
+    async def mirror(self, source: Path, destination: Path) -> None:
+        """独立環境の Pillow で左右反転する。GPU は使わない。"""
+        completed = await asyncio.to_thread(
+            run_worker,
+            self._python(),
+            self._worker_args("mirror"),
+            {"source": str(source), "output_path": str(destination)},
+            60,
+            self._worker_env(),
+        )
+        # 出力が無いものを反転済みにしない。
+        if completed.returncode != 0 or not destination.is_file():
+            detail = (completed.stderr or completed.stdout or "").strip()
+            raise ProviderError(f"画像を左右反転できませんでした。{detail}")
 
     async def get_job_status(self, job_id: str) -> dict[str, Any]:
         return {"job_id": job_id, "status": "unknown"}
