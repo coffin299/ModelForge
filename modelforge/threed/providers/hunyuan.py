@@ -4,21 +4,28 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
+import sys
 from pathlib import Path
 from typing import Any
 
+from modelforge.config import load_config
+from modelforge.engines.llama_runtime import hunyuan_python, hunyuan_root
 from modelforge.errors import ProviderError
 from modelforge.threed.providers.base import ThreeDGenerationProvider
 from modelforge.threed.providers.worker import (
     cancel_worker,
-    require_worker_python,
     run_worker,
     run_worker_job,
 )
 
 # 公式パイプラインが受け取る方向キー。Three-quarter と Face は含めない。
 HUNYUAN_VIEW_KEYS = ("front", "left", "back", "right")
+_MISSING_ENGINE = (
+    "Hunyuan3D の実行環境がありません。"
+    "設定画面の「3D 生成エンジン（Hunyuan3D）」から導入してください。"
+)
+# 初回の torch 読み込みは時間がかかるので、状態確認は長めに待つ。
+_STATUS_TIMEOUT_SECONDS = 90
 
 
 class Hunyuan3DProvider(ThreeDGenerationProvider):
@@ -40,44 +47,50 @@ class Hunyuan3DProvider(ThreeDGenerationProvider):
     async def get_status(self) -> dict[str, Any]:
         return await self._probe_status(None)
 
+    def _worker_args(self, command: str) -> list[str]:
+        """pycache を作らず、本体と同じ文字コードで Worker を起動する。"""
+        return [
+            "-B", "-X", f"utf8={sys.flags.utf8_mode}",
+            str(self._worker_script()), command,
+        ]
+
+    def _worker_env(self) -> dict[str, str]:
+        """ソースの場所を渡し、Worker からの自動ダウンロードは禁止する。"""
+        return {
+            "MODELFORGE_HUNYUAN3D_ROOT": hunyuan_root(load_config()),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "HF_HUB_OFFLINE": "1",
+        }
+
     async def _probe_status(self, job_id: str | None) -> dict[str, Any]:
-        python_exe = os.environ.get("MODELFORGE_HUNYUAN3D_PYTHON", "").strip()
-        if not python_exe:
+        python = hunyuan_python(load_config())
+        if python is None:
             return {
                 "provider_id": self.provider_id,
                 "available": False,
-                "detail": (
-                    "MODELFORGE_HUNYUAN3D_PYTHON が未設定です。"
-                    "docs/models/README.md の「Hunyuan3D の実行環境」の手順で用意し、"
-                    "設定画面の「Hunyuan3D Python」と「Hunyuan3D Root」を指定してください。"
-                ),
+                "detail": _MISSING_ENGINE,
             }
+        python_exe = str(python)
         try:
-            extra_env = {
-                "MODELFORGE_HUNYUAN3D_ROOT": os.environ.get(
-                    "MODELFORGE_HUNYUAN3D_ROOT",
-                    "",
-                )
-            }
             # 同期 Worker 確認でイベントループを塞がない。ジョブ中はキャンセル可能にする。
             if job_id:
                 completed = await asyncio.to_thread(
                     run_worker_job,
                     job_id,
                     python_exe,
-                    [str(self._worker_script()), "status"],
+                    self._worker_args("status"),
                     None,
-                    20,
-                    extra_env,
+                    _STATUS_TIMEOUT_SECONDS,
+                    self._worker_env(),
                 )
             else:
                 completed = await asyncio.to_thread(
                     run_worker,
                     python_exe,
-                    [str(self._worker_script()), "status"],
+                    self._worker_args("status"),
                     None,
-                    20,
-                    extra_env,
+                    _STATUS_TIMEOUT_SECONDS,
+                    self._worker_env(),
                 )
         except ProviderError as exc:
             if job_id and job_id in self._cancelled:
@@ -152,10 +165,10 @@ class Hunyuan3DProvider(ThreeDGenerationProvider):
             raise ProviderError("Hunyuan3D の生成はキャンセルされました。")
         if not status.get("available"):
             raise ProviderError(str(status.get("detail") or "Hunyuan3D を利用できません。"))
-        python_exe = require_worker_python(
-            "MODELFORGE_HUNYUAN3D_PYTHON",
-            "Hunyuan3D",
-        )
+        python = hunyuan_python(load_config())
+        if python is None or not python.is_file():
+            raise ProviderError(_MISSING_ENGINE)
+        python_exe = str(python)
         output_dir = Path(request.get("output_dir") or self.output_dir / job_id)
         output_dir.mkdir(parents=True, exist_ok=True)
         views = {
@@ -175,15 +188,10 @@ class Hunyuan3DProvider(ThreeDGenerationProvider):
             run_worker_job,
             job_id,
             python_exe,
-            [str(self._worker_script()), "generate"],
+            self._worker_args("generate"),
             payload,
             int(request.get("timeout_seconds", 1800)),
-            {
-                "MODELFORGE_HUNYUAN3D_ROOT": os.environ.get(
-                    "MODELFORGE_HUNYUAN3D_ROOT",
-                    "",
-                )
-            },
+            self._worker_env(),
         )
         if job_id in self._cancelled:
             raise ProviderError("Hunyuan3D の生成はキャンセルされました。")

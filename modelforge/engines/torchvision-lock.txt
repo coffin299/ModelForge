@@ -1,0 +1,3 @@
+# -*- coding: utf-8 -*-
+# torchvision の固定。download.pytorch.org の cu124 版（cp311 の Windows / Linux x86_64）の SHA-256。
+torchvision==0.21.0 --hash=sha256:000a013584ad2304ab30496318145f284ac364622addb5ee3a5abd2769ba146f --hash=sha256:137376805aca5ba57bd2c7a3ecb8569df961dbe82b128aac9b3b0a7125ef9385

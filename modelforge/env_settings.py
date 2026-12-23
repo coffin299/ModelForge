@@ -101,7 +101,7 @@ ENV_FIELDS: tuple[dict[str, Any], ...] = (
         "secret": False,
         "first_launch": False,
         "restart_required": False,
-        "help": "Hunyuan3D Worker 用の独立 Python です。本体環境は変えません。",
+        "help": "空なら「3D 生成エンジン」で導入した環境を使います。自分で用意した独立 Python を使うときだけ指定します。",
     },
     {
         "key": "MODELFORGE_HUNYUAN3D_ROOT",
@@ -109,7 +109,7 @@ ENV_FIELDS: tuple[dict[str, Any], ...] = (
         "secret": False,
         "first_launch": False,
         "restart_required": False,
-        "help": "Hunyuan3D のソースまたは実行ルートです。",
+        "help": "空なら導入した環境のソースを使います。自分で用意したソースを使うときだけ指定します。",
     },
     {
         "key": "MODELFORGE_SF3D_PYTHON",

@@ -28,6 +28,12 @@ ALLOWED_DOWNLOAD_HOSTS = frozenset(
 )
 # 配布元リポジトリの資産 URL の先頭。
 LLAMA_ASSET_PREFIX = "https://github.com/ggml-org/llama.cpp/releases/download/"
+# Hunyuan3D の形状生成コードは、このコミットの内容だけを取得する。
+HUNYUAN_COMMIT = "f8db63096c8282cb27354314d896feba5ba6ff8a"
+HUNYUAN_SOURCE_PREFIX = (
+    "https://raw.githubusercontent.com/Tencent-Hunyuan/Hunyuan3D-2/"
+    f"{HUNYUAN_COMMIT}/"
+)
 # 1 資産の上限。現行の CUDA ランタイム（約 600MB）に余裕を持たせる。
 MAX_ASSET_BYTES = 2 * 1024**3
 # TLS の検証先を差し替えられる環境変数。取得経路の表示に使う。
@@ -60,6 +66,14 @@ def validate_download_url(url: str) -> str:
         raise DownloadError(f"許可していない取得元です: {safe}")
     if port not in (None, 443):
         raise DownloadError(f"許可していないポートです: {safe}")
+    return url
+
+
+def validate_source_url(url: str) -> str:
+    """固定したコミットの Hunyuan3D ソースだけを通す。"""
+    # 別リポジトリや別コミット、リダイレクト先の別ホストは使わない。
+    if not url.startswith(HUNYUAN_SOURCE_PREFIX) or ".." in url:
+        raise DownloadError(f"許可していない取得元です: {mask_url_credentials(url)}")
     return url
 
 

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ModelForge</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261223n">
+  <link rel="stylesheet" href="/static/styles.css?v=20261223o">
 </head>
 <body>
   <div class="app">
@@ -397,6 +397,23 @@
               <button class="ghost" id="cancelEngineBtn">導入をキャンセル</button>
             </div>
             <p id="engineInstallStatus" class="muted"></p>
+            <h3>3D 生成エンジン（Hunyuan3D）</h3>
+            <p class="muted">3D 生成に使う Hunyuan3D の実行環境を、このアプリの runtime/engines に作ります。モデル（Hunyuan3D-2mv）は「モデルをダウンロード」で別に取得します。NVIDIA GPU が必要です。</p>
+            <div class="muted">
+              <p>導入ボタンで取得するもの（容量は 2026-12 時点の概算）:</p>
+              <ul>
+                <li>Hunyuan3D-2 の形状生成コード（<a href="https://github.com/Tencent-Hunyuan/Hunyuan3D-2" target="_blank" rel="noopener">github.com/Tencent-Hunyuan/Hunyuan3D-2</a> のコミット f8db630、<a href="https://github.com/Tencent-Hunyuan/Hunyuan3D-2/blob/main/LICENSE" target="_blank" rel="noopener">Tencent Hunyuan 3D 2.0 Community License</a>）: 約 300KB。EU・英国・韓国ではライセンスが適用されず、使えません。</li>
+                <li>PyTorch 2.6.0 と torchvision 0.21.0 の GPU 版（download.pytorch.org、BSD-3-Clause）: 約 2.5GB</li>
+                <li>diffusers 0.32.2 / transformers 4.48.3 / trimesh / pymeshlab（GPL-3.0）/ opencv / scikit-image などと依存パッケージ（PyPI）: 約 200MB</li>
+              </ul>
+              <p>展開後は約 6GB のディスクを使います。取得するものは版と SHA-256 を固定していて、一致しないものは使いません。設定画面の Hunyuan3D Python を指定している場合、その環境は変更しません。</p>
+            </div>
+            <label class="row"><input id="acceptHunyuanInstall" type="checkbox"> 上のライセンスと取得内容に同意します</label>
+            <div class="row">
+              <button class="primary" id="installHunyuanBtn">3D 生成エンジンを導入</button>
+              <button class="ghost" id="cancelHunyuanBtn">導入をキャンセル</button>
+            </div>
+            <p id="hunyuanInstallStatus" class="muted"></p>
             <h3>環境変数</h3>
             <p class="muted">HF_TOKEN などの必要な値を GUI から保存します。秘密値は再表示しません。保存先は Git 管理外の .env です。API Token は保存後すぐに認証へ反映します。</p>
             <div id="settingsEnvFields" class="stack"></div>
@@ -503,6 +520,6 @@
       }
     }
   </script>
-  <script type="module" src="/static/app.js?v=20261223n"></script>
+  <script type="module" src="/static/app.js?v=20261223o"></script>
 </body>
 </html>

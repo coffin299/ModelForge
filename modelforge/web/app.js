@@ -1478,8 +1478,8 @@ document.getElementById("refreshGpuBtn").onclick = () => refreshGpuStatus();
 document.getElementById("refreshEngineBtn").onclick = () => refreshEngineStatus(true).catch((error) => {
   document.getElementById("engineInstallStatus").textContent = String(error);
 });
-document.getElementById("cancelEngineBtn").onclick = async () => {
-  const statusNode = document.getElementById("engineInstallStatus");
+// 導入は同時に 1 件だけなので、どちらのキャンセルボタンも同じ要求を送る。
+async function cancelEngineInstall(statusNode) {
   try {
     const result = await api("/api/engines/install/cancel", { method: "POST" });
     // 停止できたかは導入の応答で確定するので、ここでは要求だけを伝える。
@@ -1489,7 +1489,33 @@ document.getElementById("cancelEngineBtn").onclick = async () => {
   } catch (error) {
     statusNode.textContent = String(error);
   }
+}
+document.getElementById("cancelEngineBtn").onclick = () =>
+  cancelEngineInstall(document.getElementById("engineInstallStatus"));
+document.getElementById("cancelHunyuanBtn").onclick = () =>
+  cancelEngineInstall(document.getElementById("hunyuanInstallStatus"));
+
+document.getElementById("installHunyuanBtn").onclick = async () => {
+  const statusNode = document.getElementById("hunyuanInstallStatus");
+  // ライセンスへの同意が無ければ、何も取得しない。
+  if (!document.getElementById("acceptHunyuanInstall").checked) {
+    statusNode.textContent = "導入に同意してください。";
+    return;
+  }
+  statusNode.textContent = "3D 生成エンジンを導入しています。数 GB の取得があるので時間がかかります。";
+  try {
+    const result = await api("/api/engines/install", {
+      method: "POST",
+      body: JSON.stringify({ consent: true, llama: false, diffusers: false, hunyuan: true }),
+    });
+    document.getElementById("engineStatus").textContent = JSON.stringify(result.status || result, null, 2);
+    statusNode.textContent = "3D 生成エンジンを導入しました。3D 生成画面で生成できます。";
+  } catch (error) {
+    statusNode.textContent = String(error);
+    refreshEngineStatus().catch(() => {});
+  }
 };
+
 document.getElementById("installEngineBtn").onclick = async () => {
   const statusNode = document.getElementById("engineInstallStatus");
   if (!document.getElementById("acceptEngineInstall").checked) {

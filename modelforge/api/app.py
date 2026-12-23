@@ -214,6 +214,8 @@ class EngineInstallRequest(BaseModel):
     consent: bool = False
     llama: bool = True
     diffusers: bool = True
+    # 3D はライセンスが別なので、指定したときだけ導入する。
+    hunyuan: bool = False
 
 
 def create_app() -> FastAPI:
@@ -645,6 +647,7 @@ def create_app() -> FastAPI:
                 config,
                 llama=body.llama,
                 diffusers=body.diffusers,
+                hunyuan=body.hunyuan,
             )
         )
 

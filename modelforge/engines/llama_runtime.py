@@ -318,15 +318,34 @@ def diffusers_python(config: AppConfig) -> Path | None:
     if override:
         path = Path(override)
         return path if is_worker_python(config, path) else None
-    if os.name == "nt":
-        candidate = (
-            config.storage.runtime / "engines" / "diffusers-venv" / "Scripts" / "python.exe"
-        )
-    else:
-        candidate = (
-            config.storage.runtime / "engines" / "diffusers-venv" / "bin" / "python"
-        )
+    candidate = venv_python(engine_paths(config)["diffusers_venv"])
     return candidate if is_worker_python(config, candidate) else None
+
+
+def hunyuan_python(config: AppConfig) -> Path | None:
+    """Hunyuan3D Worker 用の Python を返す。指定があればそれを優先する。"""
+    override = os.environ.get("MODELFORGE_HUNYUAN3D_PYTHON", "").strip()
+    # 利用者の指定は、存在確認も含めて呼び出し側でそのまま使う。
+    if override:
+        return Path(override)
+    candidate = venv_python(engine_paths(config)["hunyuan_venv"])
+    return candidate if is_worker_python(config, candidate) else None
+
+
+def hunyuan_root(config: AppConfig) -> str:
+    """Hunyuan3D のソースの場所を返す。無ければ空。"""
+    override = os.environ.get("MODELFORGE_HUNYUAN3D_ROOT", "").strip()
+    if override:
+        return override
+    source = engine_paths(config)["hunyuan_source"]
+    return str(source) if source.is_dir() else ""
+
+
+def venv_python(venv_dir: Path) -> Path:
+    """venv 内の Python のパスを返す。"""
+    if os.name == "nt":
+        return venv_dir / "Scripts" / "python.exe"
+    return venv_dir / "bin" / "python"
 
 
 def _preferred_port(base_url: str) -> int:
@@ -363,4 +382,6 @@ def engine_paths(config: AppConfig) -> dict[str, Any]:
         "root": root,
         "llama": root / "llama.cpp",
         "diffusers_venv": root / "diffusers-venv",
+        "hunyuan_venv": root / "hunyuan3d-venv",
+        "hunyuan_source": root / "hunyuan3d-src",
     }

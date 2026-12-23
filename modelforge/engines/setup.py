@@ -13,20 +13,24 @@ import tarfile
 import threading
 import time
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 import requests
 
 from modelforge.config import AppConfig
 from modelforge.download.http import download_http
 from modelforge.engines.guards import (
+    HUNYUAN_COMMIT,
+    HUNYUAN_SOURCE_PREFIX,
     LLAMA_ASSET_PREFIX,
     MAX_ASSET_BYTES,
     network_route,
     parse_sha256_digest,
     validate_download_url,
     validate_release_tag,
+    validate_source_url,
     verify_file_digest,
 )
 from modelforge.engines.guards import assert_isolated_python as _assert_isolated_python
@@ -40,7 +44,13 @@ from modelforge.engines.install_control import (
     isolated_env,
     run_step,
 )
-from modelforge.engines.llama_runtime import diffusers_python, engine_paths, get_llama_runtime
+from modelforge.engines.llama_runtime import (
+    diffusers_python,
+    engine_paths,
+    get_llama_runtime,
+    hunyuan_python,
+    hunyuan_root,
+)
 from modelforge.errors import ConfigError, DownloadError
 from modelforge.gpu.manager import GpuResourceManager
 
@@ -54,6 +64,9 @@ _TORCH_CUDA_INDEX = "https://download.pytorch.org/whl/cu124"
 _PYPI_INDEX = "https://pypi.org/simple"
 _TORCH_LOCK_FILE = Path(__file__).with_name("torch-lock.txt")
 _LOCK_FILE = Path(__file__).with_name("diffusers-lock.txt")
+_TORCHVISION_LOCK_FILE = Path(__file__).with_name("torchvision-lock.txt")
+_HUNYUAN_LOCK_FILE = Path(__file__).with_name("hunyuan-lock.txt")
+_HUNYUAN_SOURCE_FILE = Path(__file__).with_name("hunyuan-source.txt")
 # 接続と受信の無応答を打ち切る秒数。この間はキャンセルが届かない。
 _SOCKET_TIMEOUT_SECONDS = 30
 # 展開爆弾を防ぐ上限。現行の llama.cpp 配布物より十分大きい。
@@ -76,10 +89,11 @@ _INSTALL_LOCK = threading.Lock()
 
 
 def engine_status(config: AppConfig, *, refresh: bool = False) -> dict[str, Any]:
-    """ローカル LLM / 画像エンジンの有無を返す。"""
+    """ローカル LLM / 画像 / 3D エンジンの有無を返す。"""
     runtime = get_llama_runtime()
     llama = runtime.discover_executable(config)
     python = diffusers_python(config)
+    hunyuan = hunyuan_python(config)
     installing = install_running()
     return {
         "llama_server": str(llama) if llama else None,
@@ -87,9 +101,16 @@ def engine_status(config: AppConfig, *, refresh: bool = False) -> dict[str, Any]
         "llama_running": runtime.is_running(),
         "diffusers_python": str(python) if python else None,
         # 導入中は venv を掴まないよう、確認を実行しない。
-        "diffusers_ready": False if installing else _cached_importable(python, refresh),
+        "diffusers_ready": False if installing else _cached_importable(
+            python, refresh, _diffusers_importable
+        ),
         # 更新を間引いたかどうかが分かるよう、確認からの経過秒も返す。
         "diffusers_check_age_seconds": None if installing else _check_age(python),
+        "hunyuan_python": str(hunyuan) if hunyuan else None,
+        "hunyuan_root": hunyuan_root(config) or None,
+        "hunyuan_ready": False if installing else _cached_importable(
+            hunyuan, refresh, lambda path: _hunyuan_importable(config, path)
+        ),
         "install_running": installing,
         "gpu": GpuResourceManager().snapshot().available,
         # 同意画面へ、実際の取得経路を表示する。
@@ -97,7 +118,11 @@ def engine_status(config: AppConfig, *, refresh: bool = False) -> dict[str, Any]
     }
 
 
-def _cached_importable(python: Path | None, refresh: bool) -> bool:
+def _cached_importable(
+    python: Path | None,
+    refresh: bool,
+    check: Callable[[Path], bool],
+) -> bool:
     """import 確認を使い回し、同時の問い合わせは 1 回の実行にまとめる。"""
     if python is None:
         return False
@@ -114,7 +139,7 @@ def _cached_importable(python: Path | None, refresh: bool) -> bool:
             throttled = refresh and requested - forced_at < _REFRESH_MIN_SECONDS
             if checked_at > requested or throttled or (recent and not refresh):
                 return ready
-        ready = _diffusers_importable(python)
+        ready = check(python)
         finished = time.monotonic()
         _IMPORT_CACHE[key] = (finished, ready)
         # 手動更新の時刻を残し、次の連打を間引く。
@@ -137,10 +162,13 @@ def install_engines(
     consent: bool,
     llama: bool = True,
     diffusers: bool = True,
+    hunyuan: bool = False,
 ) -> dict[str, Any]:
     """同意があるときだけ、runtime/engines へローカルエンジンを入れる。"""
     reserve_install(consent=consent)
-    return run_reserved_install(config, llama=llama, diffusers=diffusers)
+    return run_reserved_install(
+        config, llama=llama, diffusers=diffusers, hunyuan=hunyuan
+    )
 
 
 def reserve_install(*, consent: bool) -> None:
@@ -163,10 +191,11 @@ def run_reserved_install(
     *,
     llama: bool = True,
     diffusers: bool = True,
+    hunyuan: bool = False,
 ) -> dict[str, Any]:
     """reserve_install 済みの導入を実行し、受付を解放する。"""
     try:
-        result: dict[str, Any] = {"llama": None, "diffusers": None}
+        result: dict[str, Any] = {"llama": None, "diffusers": None, "hunyuan": None}
         try:
             # 開始前に届いたキャンセルは、何も変更せずに反映する。
             check_abort()
@@ -175,8 +204,11 @@ def run_reserved_install(
             if diffusers:
                 check_abort()
                 result["diffusers"] = _install_diffusers(config)
+            if hunyuan:
+                check_abort()
+                result["hunyuan"] = _install_hunyuan(config)
         except InstallStopUnconfirmed as exc:
-            if result["llama"] is None:
+            if not _partial_note(result):
                 raise
             raise InstallStopUnconfirmed(f"{exc}{_partial_note(result)}") from exc
         except InstallAborted as exc:
@@ -185,8 +217,8 @@ def run_reserved_install(
                 f"{exc} 途中の変更は元に戻しました。{_partial_note(result)}"
             ) from exc
         except Exception as exc:
-            # llama.cpp だけ更新された場合は、失敗理由と一緒に知らせる。
-            if result["llama"] is None:
+            # 一部だけ更新された場合は、失敗理由と一緒に知らせる。
+            if not _partial_note(result):
                 raise
             raise ConfigError(f"{exc}{_partial_note(result)}") from exc
         finally:
@@ -201,9 +233,11 @@ def run_reserved_install(
 
 def _partial_note(result: dict[str, Any]) -> str:
     """部分成功があれば、完了済みの内容を文章で返す。"""
-    if result["llama"] is None:
+    labels = {"llama": "llama.cpp", "diffusers": "Diffusers"}
+    done = [label for key, label in labels.items() if result.get(key) is not None]
+    if not done:
         return ""
-    return " llama.cpp の更新は完了しています（Diffusers は未完了です）。"
+    return f" {' と '.join(done)} の更新は完了しています（残りは未完了です）。"
 
 
 def _install_llama(config: AppConfig) -> dict[str, Any]:
@@ -300,25 +334,54 @@ def _install_diffusers(config: AppConfig) -> dict[str, Any]:
                 " torch と diffusers を利用者側で入れてください。"
             )
         return {"python": str(python), "modified": False}
-    backup = venv_dir.with_name(venv_dir.name + ".backup")
-    _recover_venv(venv_dir, backup)
     gpu = GpuResourceManager().snapshot().available
     # NVIDIA があるときだけ CUDA wheel を使う。本体 .venv には入れない。
+    spec = _VenvSpec(
+        label="Diffusers",
+        locate=diffusers_python,
+        torch_locks=(_TORCH_LOCK_FILE,),
+        lock=_LOCK_FILE,
+        importable=_diffusers_importable,
+    )
     torch_index = _TORCH_CUDA_INDEX if gpu else _PYPI_INDEX
-    fingerprint = _lock_fingerprint(torch_index)
-    python = diffusers_python(config)
+    installed = _install_locked_venv(config, venv_dir, torch_index, spec)
+    return {**installed, "cuda_wheel": gpu}
+
+
+@dataclass(frozen=True)
+class _VenvSpec:
+    """独立環境ごとの固定ファイルと確認方法。"""
+
+    label: str
+    locate: Callable[[AppConfig], Path | None]
+    torch_locks: tuple[Path, ...]
+    lock: Path
+    importable: Callable[[Path], bool]
+
+
+def _install_locked_venv(
+    config: AppConfig,
+    venv_dir: Path,
+    torch_index: str,
+    spec: _VenvSpec,
+) -> dict[str, Any]:
+    """固定内容が変わったときだけ、退避してから venv を作り直す。"""
+    backup = venv_dir.with_name(venv_dir.name + ".backup")
+    _recover_venv(venv_dir, backup)
+    fingerprint = _lock_fingerprint((*spec.torch_locks, spec.lock), torch_index)
+    python = spec.locate(config)
     # 同じ固定内容で導入済みなら、何も変更しない。
     if (
         python is not None
         and _read_marker(venv_dir) == fingerprint
-        and _diffusers_importable(python)
+        and spec.importable(python)
     ):
-        return {"python": str(python), "cuda_wheel": gpu, "modified": False}
+        return {"python": str(python), "modified": False}
     # 既存の環境は退避し、失敗やキャンセルでは元の状態へ戻す。
     if venv_dir.exists():
         venv_dir.rename(backup)
     try:
-        python = _build_venv(config, venv_dir, torch_index)
+        python = _build_venv(config, venv_dir, torch_index, spec)
     except InstallStopUnconfirmed:
         # 動いているかもしれないので消さない。次の導入時に復元する。
         raise
@@ -329,12 +392,17 @@ def _install_diffusers(config: AppConfig) -> dict[str, Any]:
     if venv_dir.is_dir():
         (venv_dir / _LOCK_MARKER).write_text(fingerprint, encoding="utf-8")
     shutil.rmtree(backup, ignore_errors=True)
-    return {"python": str(python), "cuda_wheel": gpu, "modified": True}
+    return {"python": str(python), "modified": True}
 
 
-def _build_venv(config: AppConfig, venv_dir: Path, torch_index: str) -> Path:
+def _build_venv(
+    config: AppConfig,
+    venv_dir: Path,
+    torch_index: str,
+    spec: _VenvSpec,
+) -> Path:
     """venv を作り、固定した依存だけを入れて確認する。"""
-    python = diffusers_python(config)
+    python = spec.locate(config)
     if python is None:
         creator = _host_python()
         command = [creator, "-m", "venv", str(venv_dir)]
@@ -344,11 +412,11 @@ def _build_venv(config: AppConfig, venv_dir: Path, torch_index: str) -> Path:
         code, stdout, stderr = run_step(command, isolated_env())
         if code != 0:
             raise ConfigError(
-                "Diffusers 用の独立環境を作れませんでした: " + (stderr or stdout)
+                f"{spec.label} 用の独立環境を作れませんでした: " + (stderr or stdout)
             )
-        python = diffusers_python(config)
+        python = spec.locate(config)
     if python is None:
-        raise ConfigError("Diffusers 用 Python が見つかりません。")
+        raise ConfigError(f"{spec.label} 用 Python が見つかりません。")
     _assert_isolated_python(config, python)
     # -I と --isolated で、環境変数や設定ファイルによる取得元の差し替えを防ぐ。
     pip = [
@@ -358,8 +426,9 @@ def _build_venv(config: AppConfig, venv_dir: Path, torch_index: str) -> Path:
         # 固定した SHA-256 と一致しない配布物は入れない。
         "--require-hashes",
     ]
-    _run_pip(pip + ["--index-url", torch_index, f"--requirement={_TORCH_LOCK_FILE}"])
-    _run_pip(pip + ["--index-url", _PYPI_INDEX, f"--requirement={_LOCK_FILE}"])
+    torch_requirements = [f"--requirement={path}" for path in spec.torch_locks]
+    _run_pip(pip + ["--index-url", torch_index, *torch_requirements])
+    _run_pip(pip + ["--index-url", _PYPI_INDEX, f"--requirement={spec.lock}"])
     # ロックに漏れがあれば pip check で失敗させる。
     if venv_dir.is_dir():
         code, stdout, stderr = run_step(
@@ -368,19 +437,113 @@ def _build_venv(config: AppConfig, venv_dir: Path, torch_index: str) -> Path:
         )
         if code != 0:
             raise ConfigError("固定した依存に不足があります: " + (stdout or stderr))
-    if not _diffusers_importable(python):
-        raise ConfigError("Diffusers Worker の依存関係を確認できませんでした。")
+    if not spec.importable(python):
+        raise ConfigError(f"{spec.label} Worker の依存関係を確認できませんでした。")
     # import 確認中に届いたキャンセルは、旧環境へ戻して反映する。
     check_abort()
     return python
 
 
-def _lock_fingerprint(torch_index: str) -> str:
+def _lock_fingerprint(lock_files: tuple[Path, ...], torch_index: str) -> str:
     """固定内容と torch の取得元から指紋を作る。"""
-    digest = hashlib.sha256(_TORCH_LOCK_FILE.read_bytes())
-    digest.update(_LOCK_FILE.read_bytes())
+    digest = hashlib.sha256()
+    for path in lock_files:
+        digest.update(path.read_bytes())
     digest.update(torch_index.encode("utf-8"))
     return digest.hexdigest()
+
+
+def _install_hunyuan(config: AppConfig) -> dict[str, Any]:
+    """固定した形状生成コードと依存を、専用の独立環境へ入れる。"""
+    override = os.environ.get("MODELFORGE_HUNYUAN3D_PYTHON", "").strip()
+    # 利用者が指定した環境は変更せず、使えるかだけ確認する。
+    if override:
+        python = Path(override)
+        if not _hunyuan_importable(config, python):
+            raise ConfigError(
+                "指定された Hunyuan3D Python には ModelForge から導入しません。"
+                " 設定画面の Hunyuan3D Python と Hunyuan3D Root を空にすると、"
+                "アプリが用意します。"
+            )
+        return {"python": str(python), "modified": False}
+    # CPU では実用にならず、公式パイプラインは CUDA 前提。
+    if not GpuResourceManager().snapshot().available:
+        raise ConfigError("Hunyuan3D の導入には NVIDIA GPU が必要です。")
+    if platform.system().lower() not in {"windows", "linux"}:
+        raise ConfigError("Hunyuan3D の導入は Windows と Linux だけに対応します。")
+    source_modified = _install_hunyuan_source(config)
+    spec = _VenvSpec(
+        label="Hunyuan3D",
+        locate=hunyuan_python,
+        torch_locks=(_TORCH_LOCK_FILE, _TORCHVISION_LOCK_FILE),
+        lock=_HUNYUAN_LOCK_FILE,
+        importable=lambda path: _hunyuan_importable(config, path),
+    )
+    venv_dir = engine_paths(config)["hunyuan_venv"]
+    installed = _install_locked_venv(config, venv_dir, _TORCH_CUDA_INDEX, spec)
+    installed["modified"] = installed["modified"] or source_modified
+    return {**installed, "root": str(engine_paths(config)["hunyuan_source"])}
+
+
+def _hunyuan_manifest() -> list[tuple[str, int, str]]:
+    """取得するソースの (SHA-256, サイズ, パス) を返す。"""
+    lines = _HUNYUAN_SOURCE_FILE.read_text(encoding="utf-8").splitlines()
+    entries = []
+    for line in lines:
+        if not line.strip() or line.startswith("#"):
+            continue
+        digest, size, path = line.split(" ", 2)
+        entries.append((digest, int(size), path))
+    return entries
+
+
+def _install_hunyuan_source(config: AppConfig) -> bool:
+    """固定コミットのソースを検証して置く。変更したら True。"""
+    dest_dir = engine_paths(config)["hunyuan_source"]
+    staging = dest_dir.with_name(dest_dir.name + ".staging")
+    previous = dest_dir.with_name(dest_dir.name + ".previous")
+    fingerprint = _lock_fingerprint((_HUNYUAN_SOURCE_FILE,), HUNYUAN_COMMIT)
+    # 前回の中断で退避だけ残っていれば戻し、作業途中は捨てる。
+    if previous.is_dir() and not dest_dir.exists():
+        previous.rename(dest_dir)
+    if _read_marker(dest_dir) == fingerprint:
+        return False
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    try:
+        for digest, size, relative in _hunyuan_manifest():
+            target = staging / relative
+            download_http(
+                HUNYUAN_SOURCE_PREFIX + relative,
+                target,
+                timeout_seconds=min(
+                    config.download.timeout_seconds, _SOCKET_TIMEOUT_SECONDS
+                ),
+                retries=config.download.retries,
+                partial_suffix=config.download.partial_suffix,
+                validate_url=validate_source_url,
+                max_bytes=size,
+                check_abort=check_abort,
+            )
+            verify_file_digest(target, digest, size, check_abort)
+        (staging / _LOCK_MARKER).write_text(fingerprint, encoding="utf-8")
+        check_abort()
+        _swap_directory(staging, dest_dir, previous)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    return True
+
+
+def _hunyuan_importable(config: AppConfig, python: Path) -> bool:
+    """指定の Python で形状生成パイプラインが読めるかを返す。"""
+    if not python.is_file():
+        return False
+    # ソースの場所はコードに埋め込まず、引数で渡す。
+    code = (
+        "import sys; sys.path[:0] = [p for p in sys.argv[1:] if p]; "
+        "from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline"
+    )
+    return _run_import_check(python, [code, hunyuan_root(config)])
 
 
 def _read_marker(venv_dir: Path) -> str:
@@ -419,10 +582,15 @@ def _diffusers_importable(python: Path | None) -> bool:
     """独立 Python で torch と diffusers が読めるかを返す。"""
     if python is None:
         return False
+    return _run_import_check(python, ["import diffusers, torch"])
+
+
+def _run_import_check(python: Path, code_and_args: list[str]) -> bool:
+    """独立 Python で確認コードを実行し、成功したかを返す。"""
     try:
         completed = subprocess.run(
             # -I と PYTHON* 除外で、外部パスのパッケージを読まない。-B は pycache 抑止。
-            [str(python), "-I", "-B", "-c", "import diffusers, torch"],
+            [str(python), "-I", "-B", "-c", *code_and_args],
             capture_output=True,
             text=True,
             errors="replace",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -32,7 +33,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"unknown command: {command}", file=sys.stderr)
         return 1
     payload = json.loads(sys.stdin.read() or "{}")
-    return _generate(payload)
+    # 推論ライブラリの標準出力が、結果の JSON に混ざらないようにする。
+    with contextlib.redirect_stdout(sys.stderr):
+        code, result = _generate(payload)
+    if result is not None:
+        print(json.dumps(result, ensure_ascii=False))
+    return code
 
 
 def _release_cuda() -> None:
@@ -50,8 +56,16 @@ def _release_cuda() -> None:
         torch.cuda.ipc_collect()
 
 
-def _generate(payload: dict) -> int:
-    """公式の辞書入力で形状を生成し、GLB を書く。"""
+def _generate(payload: dict) -> tuple[int, dict | None]:
+    """公式の辞書入力で形状を生成し、GLB を書く。終了コードと結果を返す。"""
+    model_dir = Path(payload.get("model_dir") or "")
+    # 同意していない自動ダウンロードをしないよう、取得済みモデルだけを使う。
+    if not (model_dir / "hunyuan3d-dit-v2-mv").is_dir():
+        print(
+            "Hunyuan3D-2mv のモデルがありません。ダウンロード画面で取得してください。",
+            file=sys.stderr,
+        )
+        return 4, None
     import torch
     from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
     from PIL import Image
@@ -65,21 +79,12 @@ def _generate(payload: dict) -> int:
             views[key] = image
         if not views:
             print("no multiview images", file=sys.stderr)
-            return 3
-        model_dir = Path(payload.get("model_dir") or "")
-        local_sub = model_dir / "hunyuan3d-dit-v2-mv"
-        if local_sub.is_dir():
-            pipeline = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(
-                str(model_dir),
-                subfolder="hunyuan3d-dit-v2-mv",
-                use_safetensors=True,
-            )
-        else:
-            pipeline = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(
-                "tencent/Hunyuan3D-2mv",
-                subfolder="hunyuan3d-dit-v2-mv",
-                use_safetensors=True,
-            )
+            return 3, None
+        pipeline = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(
+            str(model_dir),
+            subfolder="hunyuan3d-dit-v2-mv",
+            use_safetensors=True,
+        )
         params = payload.get("params") or {}
         seed = int(params.get("seed", 12345))
         mesh = pipeline(
@@ -94,21 +99,15 @@ def _generate(payload: dict) -> int:
         output_dir.mkdir(parents=True, exist_ok=True)
         mesh_path = output_dir / "original_mesh.glb"
         mesh.export(str(mesh_path))
-        print(
-            json.dumps(
-                {
-                    "status": "completed",
-                    "mesh_path": str(mesh_path),
-                    "preview_path": str(mesh_path),
-                    "textures": [],
-                    "warnings": [
-                        "Hunyuan3D-2mv は形状生成です。テクスチャは別モデルが必要です。"
-                    ],
-                },
-                ensure_ascii=False,
-            )
-        )
-        return 0
+        return 0, {
+            "status": "completed",
+            "mesh_path": str(mesh_path),
+            "preview_path": str(mesh_path),
+            "textures": [],
+            "warnings": [
+                "Hunyuan3D-2mv は形状生成です。テクスチャは別モデルが必要です。"
+            ],
+        }
     finally:
         # 参照を切り、次モデルのために VRAM を空ける。
         del mesh

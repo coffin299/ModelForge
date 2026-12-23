@@ -37,7 +37,7 @@ Checkpoint / VAE / LLM はファイルパスで指定し、選択内容を保存
 - LoRA 学習には `MODELFORGE_LORA_TRAINER` で指定する外部 Worker が必要です。未設定なら学習は失敗します
 - クラウドの具体サービス Adapter は未接続です
 - 参照画像の属性は自動確定しません
-- Hunyuan3D / Stable Fast 3D は独立 Worker 環境が必要です。本体へ torch などは入れません。Hunyuan3D の用意手順は [docs/models/README.md](docs/models/README.md) にあります
+- Hunyuan3D / Stable Fast 3D は独立 Worker 環境が必要です。本体へ torch などは入れません。Hunyuan3D は設定画面から導入できます（[docs/models/README.md](docs/models/README.md)）。Stable Fast 3D の環境は自分で用意します
 - Blender はユーザー所有の実行ファイルを使います
 - VRM 出力と Rigging は将来拡張です
 
@@ -64,7 +64,7 @@ Python 3.11 を用意します。Windows の `start.bat` は `.venv` が無け�
 py -3.11 -m pip install -r requirements.txt
 ```
 
-本体環境へ torch や学習用ライブラリは入れないでください。ローカル推論エンジンは設定画面から同意後に `runtime/engines` へ導入します。
+本体環境へ torch や学習用ライブラリは入れないでください。ローカル推論エンジンは設定画面から同意後に `runtime/engines` へ導入します。3D 生成に使う Hunyuan3D の実行環境も、設定画面の「3D 生成エンジン」から同意後に導入できます（NVIDIA GPU が必要）。
 
 ## 起動
 

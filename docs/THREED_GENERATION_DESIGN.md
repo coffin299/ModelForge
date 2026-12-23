@@ -62,7 +62,7 @@ docs/THREED_GENERATION_DESIGN.md
 本体環境へ追加するのは既存機能で足りる範囲に留める。
 
 - 画像検査と正規化は標準ライブラリの PNG 解析と、任意の Pillow があればそれを使う
-- torch、hy3dgen、sf3d、trimesh は Worker 環境専用
+- torch、hy3dgen、sf3d、trimesh は Worker 環境専用。Hunyuan3D の環境は、同意後に固定コミットの形状生成コードと版・SHA-256 固定の依存を `runtime/engines` へ導入できる。Worker は取得済みモデルだけを読み、自動ダウンロードしない
 - Three.js は UI プレビュー用に CDN から読む。失敗時は統計表示へ落とす
 - Blender はユーザー所有の外部実行ファイルだけを使う
 
