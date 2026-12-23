@@ -40,6 +40,7 @@ from modelforge.prompt.providers.llamacpp import LlamaCppPromptProvider
 from modelforge.storage import ensure_storage_dirs
 from modelforge.threed.providers.worker import cancel_worker, run_worker_job
 from modelforge.ui_prefs import load_ui_prefs, prefs_path, save_ui_prefs
+from tests.samples import write_solid_png
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -146,10 +147,13 @@ class ThirdGpuHaltTests(unittest.TestCase):
         calls = {"count": 0}
 
         class Once:
+            # 実 GPU を使わない代役なので、VRAM の実測確認をしない。
+            uses_local_vram = False
+
             async def unload_model(self) -> dict:
                 calls["count"] += 1
                 return {
-                    "provider_id": "mock",
+                    "provider_id": "fake",
                     "loaded": False,
                     "ejected": True,
                 }
@@ -169,6 +173,9 @@ class ThirdGpuHaltTests(unittest.TestCase):
         residency = ModelResidencyController(self.gpu, eject_after_use=True, settle_ms=0)
 
         class Resident:
+            # 実 GPU を使わない代役なので、VRAM の実測確認をしない。
+            uses_local_vram = False
+
             def __init__(self) -> None:
                 self.loaded = True
                 self.unloads = 0
@@ -176,7 +183,7 @@ class ThirdGpuHaltTests(unittest.TestCase):
             async def unload_model(self) -> dict:
                 self.unloads += 1
                 self.loaded = False
-                return {"provider_id": "mock", "loaded": False, "ejected": True}
+                return {"provider_id": "fake", "loaded": False, "ejected": True}
 
         provider = Resident()
 
@@ -220,7 +227,7 @@ class ThirdGpuHaltTests(unittest.TestCase):
         self.assertFalse(generation.residency.status()["halted"])
         result = asyncio.run(
             generation.generate_now(
-                {"provider_id": "mock", "positive_prompt": "after-fail"}
+                {"provider_id": "fake", "positive_prompt": "after-fail"}
             )
         )
         self.assertEqual(result["status"], "completed")
@@ -255,7 +262,7 @@ class ThirdGpuHaltTests(unittest.TestCase):
         )
         self.gpu.snapshot = lambda: _gpu_snapshot()  # type: ignore[method-assign]
         job_id = f"job_{uuid4().hex}"
-        self.db.insert_job(job_id, "image", "mock", {"job_id": job_id})
+        self.db.insert_job(job_id, "image", "fake", {"job_id": job_id})
         generation.jobs.request_cancel(job_id)
         with patch.object(
             ComfyUIImageProvider,
@@ -442,7 +449,6 @@ class ThirdCancelTests(unittest.TestCase):
             CharacterService(db, config),
             LoraService(db, config),
         )
-        from modelforge.image.pngutil import write_solid_png
         from modelforge.training.dataset import DatasetBuilder
         from modelforge.training.manager import TrainingManager
 
@@ -457,12 +463,12 @@ class ThirdCancelTests(unittest.TestCase):
             encoding="utf-8",
         )
         manager = TrainingManager(db, config, gpu, LoraService(db, config))
-        job = manager.enqueue(dataset["dataset_id"], {"mock": False})
+        job = manager.enqueue(dataset["dataset_id"], {})
         error: list[BaseException] = []
 
         def runner() -> None:
             try:
-                manager.run(job["job_id"], dataset["dataset_id"], {"mock": False}, True)
+                manager.run(job["job_id"], dataset["dataset_id"], {}, True)
             except BaseException as exc:  # noqa: BLE001
                 error.append(exc)
 
@@ -483,7 +489,7 @@ class ThirdCancelTests(unittest.TestCase):
         self.assertTrue(error)
         self.assertIsNone(gpu.active_role)
         result = asyncio.run(
-            generation.generate_now({"provider_id": "mock", "positive_prompt": "after-cancel"})
+            generation.generate_now({"provider_id": "fake", "positive_prompt": "after-cancel"})
         )
         self.assertEqual(result["status"], "completed")
 
@@ -521,7 +527,7 @@ class ThirdPrefsTests(unittest.TestCase):
             self.assertEqual(saved.json()["vae_path"], str(vae.resolve()))
             generated = self.client.post(
                 "/api/image/generate",
-                json={"provider_id": "mock", "positive_prompt": "no-checkpoint"},
+                json={"provider_id": "fake", "positive_prompt": "no-checkpoint"},
             )
             self.assertEqual(generated.status_code, 200)
         finally:

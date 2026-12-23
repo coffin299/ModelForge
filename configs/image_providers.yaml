@@ -2,10 +2,6 @@
 version: 1
 
 providers:
-  - id: mock
-    type: mock
-    enabled: true
-    base_url: null
   - id: forge
     type: forge
     enabled: true

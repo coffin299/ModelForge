@@ -33,9 +33,8 @@ from modelforge.errors import (
 from modelforge.gpu.manager import GpuResourceManager, GpuSnapshot
 from modelforge.gpu.residency import ModelResidencyController
 from modelforge.image.generation import GenerationManager
-from modelforge.image.pngutil import inspect_png, write_solid_png
+from modelforge.image.pngutil import inspect_png
 from modelforge.image.providers.comfyui import ComfyUIImageProvider
-from modelforge.image.providers.mock import MockImageProvider
 from modelforge.image.scan import scan_models
 from modelforge.lora.service import LoraService
 from modelforge.prompt.providers.llamacpp import LlamaCppPromptProvider
@@ -48,7 +47,14 @@ from modelforge.storage import ensure_storage_dirs, resolve_user_path, safe_stor
 from modelforge.threed.export import MeshExporter
 from modelforge.threed.generation import ThreeDGenerationManager
 from modelforge.threed.inputs import inspect_image
-from modelforge.threed.meshutil import inspect_mesh, write_cube_fbx, write_cube_glb
+from modelforge.threed.meshutil import inspect_mesh
+from tests.fakes import FakeImageProvider
+from tests.samples import (
+    write_cube_fbx,
+    write_cube_glb,
+    write_solid_png,
+    write_trainer_script,
+)
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -129,10 +135,13 @@ class RetestGpuTests(unittest.TestCase):
             json={"image_paths": [str(image)]},
         )
         self.assertEqual(dataset.status_code, 200)
-        started = client.post(
-            "/api/loras/training",
-            json={"dataset_id": dataset.json()["dataset_id"], "mock": True},
-        )
+        trainer = write_trainer_script(_ROOT / "runtime" / "fake_trainer.py")
+        # 学習はバックグラウンド処理なので、応答が返るまで Worker 指定を保つ。
+        with patch.dict(os.environ, {"MODELFORGE_LORA_TRAINER": str(trainer)}):
+            started = client.post(
+                "/api/loras/training",
+                json={"dataset_id": dataset.json()["dataset_id"]},
+            )
         self.assertEqual(started.status_code, 200)
         job_id = started.json()["job_id"]
         status = "queued"
@@ -207,7 +216,7 @@ class RetestApprovalTests(unittest.TestCase):
         generated = asyncio.run(
             self.multi.generate_next(
                 session["session_id"],
-                {"provider_id": "mock", "positive_prompt": "hero"},
+                {"provider_id": "fake", "positive_prompt": "hero"},
             )
         )
         self.multi.approve(generated["result_id"], True)
@@ -224,7 +233,7 @@ class RetestApprovalTests(unittest.TestCase):
         generated = asyncio.run(
             self.multi.generate_next(
                 session["session_id"],
-                {"provider_id": "mock", "positive_prompt": "hero"},
+                {"provider_id": "fake", "positive_prompt": "hero"},
             )
         )
         self.multi.approve(generated["result_id"], True)
@@ -238,14 +247,14 @@ class RetestApprovalTests(unittest.TestCase):
         first = asyncio.run(
             self.multi.generate_next(
                 session["session_id"],
-                {"provider_id": "mock", "positive_prompt": "hero"},
+                {"provider_id": "fake", "positive_prompt": "hero"},
             )
         )
         self.multi.approve(first["result_id"], True)
         second = asyncio.run(
             self.multi.generate_next(
                 session["session_id"],
-                {"provider_id": "mock", "positive_prompt": "hero"},
+                {"provider_id": "fake", "positive_prompt": "hero"},
             )
         )
         self.assertTrue(second["result_id"])
@@ -289,7 +298,7 @@ class RetestLockTests(unittest.TestCase):
         generated = asyncio.run(
             multi.generate_next(
                 session["session_id"],
-                {"provider_id": "mock", "positive_prompt": "blue hair"},
+                {"provider_id": "fake", "positive_prompt": "blue hair"},
             )
         )
         prompt = generated["generation"]["metadata"]["positive_prompt"]
@@ -486,7 +495,7 @@ class RetestPathTests(unittest.TestCase):
         client = TestClient(create_app())
         started = client.post(
             "/api/image/jobs",
-            json={"provider_id": "mock", "positive_prompt": "async"},
+            json={"provider_id": "fake", "positive_prompt": "async"},
         )
         self.assertEqual(started.status_code, 200)
         job_id = started.json()["job_id"]
@@ -525,7 +534,7 @@ class LatestGpuRetestTests(unittest.TestCase):
                 return {"provider_id": "comfyui", "ejected": True}
 
         residency.register_backend("image", lambda: FreshImage())
-        image = MockImageProvider(_ROOT / "generated")
+        image = FakeImageProvider(_ROOT / "generated")
         asyncio.run(image.load_model({}))
         asyncio.run(residency.prepare("image"))
         residency.last_provider_ids["image"] = "comfyui"
@@ -610,9 +619,9 @@ class LatestGpuRetestTests(unittest.TestCase):
             self.loras,
         )
         started = threading.Event()
-        original = MockImageProvider.generate
+        original = FakeImageProvider.generate
 
-        async def slow_generate(provider: MockImageProvider, request: dict) -> dict:
+        async def slow_generate(provider: FakeImageProvider, request: dict) -> dict:
             started.set()
             job_id = str(request.get("job_id"))
             for _ in range(80):
@@ -629,7 +638,7 @@ class LatestGpuRetestTests(unittest.TestCase):
                 generation.generate_now(
                     {
                         "job_id": job_id,
-                        "provider_id": "mock",
+                        "provider_id": "fake",
                         "positive_prompt": "cancel-me",
                     }
                 )
@@ -639,7 +648,7 @@ class LatestGpuRetestTests(unittest.TestCase):
             with self.assertRaises(ProviderError):
                 await task
 
-        with patch.object(MockImageProvider, "generate", slow_generate):
+        with patch.object(FakeImageProvider, "generate", slow_generate):
             asyncio.run(scenario())
         job = self.db.get_job(job_id)
         self.assertEqual(job["status"], "cancelled")
@@ -661,12 +670,12 @@ class LatestGpuRetestTests(unittest.TestCase):
         )
         trainer = script
         manager = TrainingManager(self.db, self.config, self.gpu, self.loras)
-        job = manager.enqueue(dataset["dataset_id"], {"mock": False})
+        job = manager.enqueue(dataset["dataset_id"], {})
         error: list[BaseException] = []
 
         def runner() -> None:
             try:
-                manager.run(job["job_id"], dataset["dataset_id"], {"mock": False}, True)
+                manager.run(job["job_id"], dataset["dataset_id"], {}, True)
             except BaseException as exc:  # noqa: BLE001 - キャンセル例外を回収する
                 error.append(exc)
 
@@ -743,7 +752,7 @@ class LatestApprovalRetestTests(unittest.TestCase):
         first = asyncio.run(
             self.multi.generate_next(
                 session["session_id"],
-                {"provider_id": "mock", "positive_prompt": "hero"},
+                {"provider_id": "fake", "positive_prompt": "hero"},
             )
         )
         self.db.execute(
@@ -752,17 +761,17 @@ class LatestApprovalRetestTests(unittest.TestCase):
         )
         self.multi.approve(first["result_id"], True)
         seen: dict[str, object] = {}
-        original = MockImageProvider.generate
+        original = FakeImageProvider.generate
 
-        async def capture(provider: MockImageProvider, request: dict) -> dict:
+        async def capture(provider: FakeImageProvider, request: dict) -> dict:
             seen["refs"] = request.get("reference_images")
             return await original(provider, request)
 
-        with patch.object(MockImageProvider, "generate", capture):
+        with patch.object(FakeImageProvider, "generate", capture):
             asyncio.run(
                 self.multi.generate_next(
                     session["session_id"],
-                    {"provider_id": "mock", "positive_prompt": "hero"},
+                    {"provider_id": "fake", "positive_prompt": "hero"},
                 )
             )
         self.assertEqual(seen.get("refs"), [])
@@ -773,7 +782,7 @@ class LatestApprovalRetestTests(unittest.TestCase):
         generated = asyncio.run(
             self.multi.generate_next(
                 session["session_id"],
-                {"provider_id": "mock", "positive_prompt": "hero"},
+                {"provider_id": "fake", "positive_prompt": "hero"},
             )
         )
         self.multi.approve(generated["result_id"], True)

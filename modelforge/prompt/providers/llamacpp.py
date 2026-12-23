@@ -95,7 +95,8 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
             "server_running": server_running,
             "model_served": model_served,
             "managed_ready": can_start,
-            "loaded": self.loaded,
+            # サーバが落ちたり別モデルになったら、ロード済みと申告しない。
+            "loaded": self.loaded and model_served,
             "model": model,
         }
         # 画面とエラーで理由が分かるようにする。
@@ -120,6 +121,8 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
         runtime = get_llama_runtime()
         app_config = load_config()
         preferred = self.base_url
+        # 再ロードが途中で失敗しても、前回のロード済み表示を残さない。
+        self.loaded = False
         # この時点より後の停止要求があれば、起動を中止させる。
         ticket = runtime.start_ticket()
         reachable = await asyncio.to_thread(runtime.server_reachable, preferred)
@@ -148,13 +151,14 @@ class LlamaCppPromptProvider(PromptEnhancementProvider):
             raise ProviderError("llama.cpp サーバに接続できません。")
         # モデル無し・別モデル・型不正の応答は、ロード済みと申告しない。
         if not status.get("model_served"):
-            self.loaded = False
             raise ProviderError(
                 str(status.get("detail"))
                 + " llm.model_name か GGUF のファイル名を接続先と合わせてください。"
             )
         self.loaded = True
         self._was_loaded = True
+        # 状態はロード前に作ったので、結果を反映する。
+        status["loaded"] = True
         return status
 
     async def unload_model(self) -> dict[str, Any]:

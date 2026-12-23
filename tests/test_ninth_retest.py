@@ -284,24 +284,29 @@ class NinthSupplyChainTests(_EngineTestCase):
             self.assertIn("--no-deps", command)
             self.assertIn("--only-binary=:all:", command)
             self.assertIn("--index-url", command)
-        requirement = [
-            arg.split("=", 1)[1]
+            self.assertIn("--require-hashes", command)
+        # torch と依存の 2 回とも、固定ファイル以外からは指定しない。
+        per_command = [
+            [arg.split("=", 1)[1] for arg in command if arg.startswith("--requirement=")]
             for command in commands
-            for arg in command
-            if arg.startswith("--requirement=")
         ]
-        self.assertEqual(len(requirement), 1)
-        text = Path(requirement[0]).read_text(encoding="utf-8")
-        lines = [
-            line for line in text.splitlines()
-            if line.strip() and not line.startswith("#")
-        ]
+        self.assertEqual([len(items) for items in per_command], [1, 1])
+        lines: list[str] = []
+        for (path,) in per_command:
+            text = Path(path).read_text(encoding="utf-8")
+            # 日本語コメントを cp932 の pip でも読めるよう、符号化を宣言する。
+            self.assertTrue(text.startswith("# -*- coding: utf-8 -*-"))
+            lines.extend(
+                line for line in text.splitlines()
+                if line.strip() and not line.startswith("#")
+            )
         self.assertTrue(all("==" in line for line in lines), lines)
+        self.assertTrue(all("--hash=sha256:" in line for line in lines))
         # 直接依存の先にある依存まで固定されている。
-        for name in ("huggingface-hub==", "numpy==", "tokenizers==", "urllib3=="):
+        for name in (
+            "torch==", "huggingface-hub==", "numpy==", "tokenizers==", "urllib3==",
+        ):
             self.assertTrue(any(line.startswith(name) for line in lines), name)
-        # 日本語コメントを cp932 の pip でも読めるよう、符号化を宣言する。
-        self.assertTrue(text.startswith("# -*- coding: utf-8 -*-"))
 
     def test_inherited_pip_settings_cannot_change_the_index(self) -> None:
         from modelforge.engines import setup

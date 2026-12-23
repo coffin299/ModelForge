@@ -28,9 +28,9 @@ ModelForge への変更は、モデル本体を含めない前提で受け付け
 - 単体テストは `tests/` にある
 - CI ではモデル本体をダウンロードしない
 - GPU 推論テストは追加しない
-- 画像生成の自動テストは Mock Provider を使う
-- 3D 生成の自動テストは Mock Provider を使う
-- GPU の eject 経路は Mock Provider で確認し、実推論テストは追加しない
+- 画像 / 3D / LLM の自動テストは `tests/fakes.py` の代役 Provider を使う
+- 代役や mock の Provider はアプリ本体（`modelforge/`、`configs/`、UI）へ追加しない
+- GPU の eject 経路は代役 Provider で確認し、実推論テストは追加しない
 - Forge / ComfyUI / 学習ツール / Hunyuan3D / Blender を CI や本体環境へ強制導入しない
 
 ## Pull Request

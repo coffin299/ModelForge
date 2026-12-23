@@ -97,7 +97,9 @@ def _download_once(
     if existing > 0:
         request_headers["Range"] = f"bytes={existing}-"
 
-    with _open_stream(url, request_headers, timeout_seconds, validate_url) as response:
+    with _open_stream(
+        url, request_headers, timeout_seconds, validate_url, check_abort
+    ) as response:
         # 認証失敗などは本文を待たずに失敗させる。
         if response.status_code in {401, 403}:
             raise DownloadError(f"認証または権限エラーです: HTTP {response.status_code}")
@@ -162,12 +164,16 @@ def _open_stream(
     headers: dict[str, str],
     timeout_seconds: int,
     validate_url: UrlValidator | None,
+    check_abort: Callable[[], None] | None = None,
 ) -> requests.Response:
     """検査指定があれば、リダイレクト先も 1 段ずつ確認して開く。"""
     if validate_url is None:
         return requests.get(url, stream=True, timeout=timeout_seconds, headers=headers)
     current = url
     for _ in range(_MAX_REDIRECTS + 1):
+        # 接続待ちはリダイレクト 1 段ごとに区切って中断を確認する。
+        if check_abort is not None:
+            check_abort()
         try:
             validate_url(current)
         except DownloadError as exc:

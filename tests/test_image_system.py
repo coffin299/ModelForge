@@ -1,12 +1,14 @@
-"""画像生成システムの Mock テスト。実モデルは使わない。"""
+"""画像生成システムのテスト。実モデルは使わない。"""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -17,19 +19,18 @@ from modelforge.db.store import Database
 from modelforge.errors import PromptError, ProviderError
 from modelforge.gpu.manager import GpuResourceManager
 from modelforge.image.generation import GenerationManager
-from modelforge.image.pngutil import write_solid_png
-from modelforge.image.providers.mock import MockImageProvider
 from modelforge.lora.service import LoraService
 from modelforge.multiview.service import MultiViewService
 from modelforge.prompt.composer import PromptComposer
 from modelforge.prompt.enhancer import PromptEnhancer
-from modelforge.prompt.providers.mock import MockPromptProvider
 from modelforge.prompt.schema import validate_prompt_payload
 from modelforge.prompt.system_prompt import SystemPromptManager
 from modelforge.storage import ensure_storage_dirs
 from modelforge.ui_prefs import load_ui_prefs, save_ui_prefs
 from modelforge.training.dataset import DatasetBuilder
 from modelforge.training.manager import TrainingManager
+from tests.fakes import FakeImageProvider, FakePromptProvider, fake_llm
+from tests.samples import write_solid_png, write_trainer_script
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -95,7 +96,7 @@ class PromptTests(unittest.TestCase):
 
     def test_llm_stopped(self) -> None:
         enhancer = PromptEnhancer(
-            MockPromptProvider(fail=True),
+            FakePromptProvider(fail=True),
             SystemPromptManager(_ROOT / "configs" / "prompts" / "enhance_v2.txt"),
         )
         with self.assertRaises(PromptError):
@@ -130,7 +131,7 @@ class PromptTests(unittest.TestCase):
 
 
 class ImageFlowTests(unittest.TestCase):
-    """Mock Provider による生成、LoRA、Character、学習、Multi-view。"""
+    """代役 Provider による生成、LoRA、Character、学習、Multi-view。"""
 
     def setUp(self) -> None:
         self.config = load_config(_ROOT)
@@ -147,11 +148,11 @@ class ImageFlowTests(unittest.TestCase):
             self.loras,
         )
 
-    def test_mock_generate_and_history(self) -> None:
+    def test_generate_and_history(self) -> None:
         result = asyncio.run(
             self.generation.generate_now(
                 {
-                    "provider_id": "mock",
+                    "provider_id": "fake",
                     "positive_prompt": "test",
                     "negative_prompt": "low quality",
                     "seed": 7,
@@ -212,7 +213,7 @@ class ImageFlowTests(unittest.TestCase):
         generated = asyncio.run(
             multi.generate_next(
                 session["session_id"],
-                {"provider_id": "mock", "positive_prompt": "hero"},
+                {"provider_id": "fake", "positive_prompt": "hero"},
             )
         )
         approved = multi.approve(generated["result_id"], True)
@@ -220,13 +221,15 @@ class ImageFlowTests(unittest.TestCase):
         stored = multi.get_session(session["session_id"])
         self.assertEqual(len(stored["results"]), 1)
 
-    def test_training_mock_registers_lora(self) -> None:
+    def test_training_worker_output_registers_lora(self) -> None:
         image_path = self.config.storage.datasets / "train.png"
         write_solid_png(image_path, 512, 512)
         builder = DatasetBuilder(self.db, self.config)
         report = builder.build([str(image_path)])
         manager = TrainingManager(self.db, self.config, self.gpu, self.loras)
-        job = manager.start(report["dataset_id"], {"mock": True})
+        trainer = write_trainer_script(self.config.storage.runtime / "fake_trainer.py")
+        with patch.dict(os.environ, {"MODELFORGE_LORA_TRAINER": str(trainer)}):
+            job = manager.start(report["dataset_id"], {})
         self.assertEqual(job["status"], "completed")
         self.assertTrue(job["output_lora_id"])
         cancelled = manager.cancel(job["job_id"])
@@ -235,7 +238,7 @@ class ImageFlowTests(unittest.TestCase):
 
 
 class ApiTests(unittest.TestCase):
-    """API と Mock Provider の疎通。"""
+    """API と代役 Provider の疎通。"""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -246,7 +249,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(providers.status_code, 200)
         generated = self.client.post(
             "/api/image/generate",
-            json={"provider_id": "mock", "positive_prompt": "api"},
+            json={"provider_id": "fake", "positive_prompt": "api"},
         )
         self.assertEqual(generated.status_code, 200)
         job_id = generated.json()["job_id"]
@@ -257,11 +260,12 @@ class ApiTests(unittest.TestCase):
         # 完了済みジョブの状態はキャンセルで塗り替えない。
         self.assertEqual(cancelled.json()["status"], "completed")
 
-    def test_enhance_mock(self) -> None:
-        response = self.client.post(
-            "/api/prompt/enhance",
-            json={"user_input": "blue coat", "provider_id": "mock"},
-        )
+    def test_enhance_returns_planner_json(self) -> None:
+        with fake_llm():
+            response = self.client.post(
+                "/api/prompt/enhance",
+                json={"user_input": "blue coat"},
+            )
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertIn("blue coat", body["composed"]["positive_prompt"])
@@ -293,7 +297,7 @@ class ApiTests(unittest.TestCase):
             generated = self.client.post(
                 "/api/image/generate",
                 json={
-                    "provider_id": "mock",
+                    "provider_id": "fake",
                     "positive_prompt": "path",
                     "checkpoint": str(model),
                 },
@@ -313,7 +317,7 @@ class ApiTests(unittest.TestCase):
         response = self.client.post(
             "/api/image/generate",
             json={
-                "provider_id": "mock",
+                "provider_id": "fake",
                 "positive_prompt": "bad-path",
                 "checkpoint": str(outside),
             },

@@ -5,7 +5,6 @@ from modelforge.image.providers.cloud import CloudImageProvider
 from modelforge.image.providers.comfyui import ComfyUIImageProvider
 from modelforge.image.providers.diffusers_provider import DiffusersWorkerProvider
 from modelforge.image.providers.forge import ForgeImageProvider
-from modelforge.image.providers.mock import MockImageProvider
 
 __all__ = [
     "ImageGenerationProvider",
@@ -13,5 +12,4 @@ __all__ = [
     "ComfyUIImageProvider",
     "DiffusersWorkerProvider",
     "ForgeImageProvider",
-    "MockImageProvider",
 ]

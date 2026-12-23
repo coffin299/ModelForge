@@ -36,19 +36,37 @@ class InstallStopUnconfirmed(InstallAborted):
     """子プロセスの停止を確認できず、後片付けもできない。"""
 
 
-@contextmanager
-def install_session(timeout_seconds: float | None = None) -> Iterator[None]:
-    """1 回の導入の期限とキャンセル状態を管理する。"""
+def begin_install(timeout_seconds: float | None = None) -> None:
+    """導入を実行中にする。これ以降のキャンセル要求は失われない。"""
     global _DEADLINE
     # 前回のキャンセル要求は持ち越さない。
     _CANCEL.clear()
+    # 全体の期限を決める。
     _DEADLINE = time.monotonic() + (timeout_seconds or INSTALL_TIMEOUT_SECONDS)
+    # ここからキャンセルを受け付ける。
     _ACTIVE.set()
+
+
+def end_install() -> None:
+    """導入の実行中状態を終える。"""
+    global _DEADLINE
+    # 以降のキャンセル要求は受け付けない。
+    _ACTIVE.clear()
+    # 期限を外す。
+    _DEADLINE = 0.0
+    # 導入の外で check_abort を呼んでも中断しないようにする。
+    _CANCEL.clear()
+
+
+@contextmanager
+def install_session(timeout_seconds: float | None = None) -> Iterator[None]:
+    """1 回の導入の期限とキャンセル状態を管理する。"""
+    begin_install(timeout_seconds)
     try:
         yield
     finally:
-        _ACTIVE.clear()
-        _DEADLINE = 0.0
+        # 失敗しても実行中のまま残さない。
+        end_install()
 
 
 def install_running() -> bool:

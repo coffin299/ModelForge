@@ -23,10 +23,8 @@ from modelforge.errors import GpuError, ProviderError, StorageError
 from modelforge.gpu.manager import GpuResourceManager, GpuSnapshot
 from modelforge.gpu.residency import ModelResidencyController
 from modelforge.image.generation import GenerationManager
-from modelforge.image.pngutil import write_solid_png
 from modelforge.image.providers.comfyui import ComfyUIImageProvider
 from modelforge.image.providers.diffusers_provider import DiffusersWorkerProvider
-from modelforge.image.providers.mock import MockImageProvider
 from modelforge.lora.service import LoraService
 from modelforge.procutil import (
     _pid_alive,
@@ -40,6 +38,8 @@ from modelforge.threed.generation import ThreeDGenerationManager
 from modelforge.threed.providers.hunyuan import Hunyuan3DProvider
 from modelforge.threed.providers.worker import _ACTIVE_WORKERS, run_worker_job, wait_for_workers
 from modelforge.ui_prefs import load_ui_prefs, prefs_path, save_ui_prefs
+from tests.fakes import FakeImageProvider
+from tests.samples import write_solid_png
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -130,7 +130,7 @@ class FourthForgeHaltTests(unittest.TestCase):
             self.assertFalse(generation.residency.status()["halted"])
             result = asyncio.run(
                 generation.generate_now(
-                    {"provider_id": "mock", "positive_prompt": "after-forge-fail"}
+                    {"provider_id": "fake", "positive_prompt": "after-forge-fail"}
                 )
             )
             self.assertEqual(result["status"], "completed")
@@ -362,7 +362,7 @@ class FourthCancelTests(unittest.TestCase):
             await generation.cancel_active(job_id)
             second = asyncio.create_task(
                 generation.generate_now(
-                    {"provider_id": "mock", "positive_prompt": "after-worker"}
+                    {"provider_id": "fake", "positive_prompt": "after-worker"}
                 )
             )
             with self.assertRaises(ProviderError):
@@ -383,7 +383,7 @@ class FourthCancelTests(unittest.TestCase):
         self.assertFalse(loaded_while_alive["value"])
         self.assertFalse(_pid_alive(int(worker_pid["value"])))
         self.assertTrue(wait_for_workers())
-        _ = MockImageProvider
+        _ = FakeImageProvider
 
 
 class FourthFollowupTests(unittest.TestCase):

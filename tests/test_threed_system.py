@@ -1,4 +1,4 @@
-"""3D 生成、Export、Blender 連携の Mock テスト。"""
+"""3D 生成、Export、Blender 連携のテスト。実モデルは使わない。"""
 
 from __future__ import annotations
 
@@ -16,13 +16,13 @@ from modelforge.character.service import CharacterService
 from modelforge.config import load_config
 from modelforge.db.store import Database
 from modelforge.gpu.manager import GpuResourceManager
-from modelforge.image.pngutil import write_solid_png
 from modelforge.storage import ensure_storage_dirs
 from modelforge.threed.export import DEFAULT_EXPORT_SETTINGS, MeshExporter
 from modelforge.threed.generation import ThreeDGenerationManager
 from modelforge.threed.inputs import ThreeDInputProcessor
-from modelforge.threed.meshutil import inspect_mesh, write_cube_fbx, write_cube_glb
-from modelforge.threed.providers.mock import MockThreeDProvider
+from modelforge.threed.meshutil import inspect_mesh
+from tests.fakes import FakeThreeDProvider
+from tests.samples import write_cube_fbx, write_cube_glb, write_solid_png
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -77,7 +77,7 @@ class InputProcessorTests(unittest.TestCase):
 
 
 class ThreeDFlowTests(unittest.TestCase):
-    """Mock 生成、Artifact、Export、再取り込み。"""
+    """代役での生成、Artifact、Export、再取り込み。"""
 
     def setUp(self) -> None:
         self.config = load_config(_ROOT)
@@ -109,10 +109,10 @@ class ThreeDFlowTests(unittest.TestCase):
             views[name] = str(path)
         return views
 
-    def test_mock_job_registers_original_artifacts(self) -> None:
+    def test_job_registers_original_artifacts(self) -> None:
         job = asyncio.run(
             self.manager.generate_now(
-                {"provider_id": "mock", "views": self._views()}
+                {"provider_id": "fake", "views": self._views()}
             )
         )
         self.assertEqual(job["status"], "completed")
@@ -126,7 +126,7 @@ class ThreeDFlowTests(unittest.TestCase):
     def test_review_does_not_delete_original(self) -> None:
         job = asyncio.run(
             self.manager.generate_now(
-                {"provider_id": "mock", "views": self._views()}
+                {"provider_id": "fake", "views": self._views()}
             )
         )
         reviewed = self.manager.review(job["job_id"], "approve")
@@ -136,7 +136,7 @@ class ThreeDFlowTests(unittest.TestCase):
     def test_export_and_reimport_keeps_source(self) -> None:
         job = asyncio.run(
             self.manager.generate_now(
-                {"provider_id": "mock", "views": self._views()}
+                {"provider_id": "fake", "views": self._views()}
             )
         )
         glb = next(item for item in job["artifacts"] if item["artifact_type"] == "glb")
@@ -182,14 +182,14 @@ class ThreeDFlowTests(unittest.TestCase):
 
 
 class ProviderInterfaceTests(unittest.TestCase):
-    """Mock Provider が共通インターフェースを満たす。"""
+    """代役 Provider が共通インターフェースを満たす。"""
 
-    def test_mock_capabilities(self) -> None:
-        provider = MockThreeDProvider(_ROOT / "runtime" / "mock3d")
+    def test_fake_capabilities(self) -> None:
+        provider = FakeThreeDProvider(_ROOT / "runtime" / "fake3d")
         caps = asyncio.run(provider.get_capabilities())
         self.assertTrue(caps["multiview"])
         models = asyncio.run(provider.list_models())
-        self.assertEqual(models[0]["model_id"], "mock-3d")
+        self.assertEqual(models[0]["model_id"], "fake-3d")
 
 
 class BlenderDiscoveryTests(unittest.TestCase):
@@ -218,7 +218,7 @@ class BlenderIntegrationTests(unittest.TestCase):
 
 
 class ThreeDApiTests(unittest.TestCase):
-    """API 経由の Mock 生成。"""
+    """API 経由の代役生成。"""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -235,13 +235,13 @@ class ThreeDApiTests(unittest.TestCase):
             write_solid_png(path, 64, 64, color)
             cls.views[name] = str(path)
 
-    def test_mock_generate_and_preview_file(self) -> None:
+    def test_generate_and_preview_file(self) -> None:
         providers = self.client.get("/api/threed/providers")
         self.assertEqual(providers.status_code, 200)
         created = self.client.post(
             "/api/threed/jobs",
             json={
-                "provider_id": "mock",
+                "provider_id": "fake",
                 "views": dict(self.views),
             },
         )

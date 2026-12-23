@@ -22,7 +22,7 @@ download:
   partial_suffix: .part
 
 image:
-  default_provider: mock
+  default_provider: diffusers
   gpu_mode: sequential
   allow_unknown_vram: true
   # 使用後にモデルを VRAM から外し、次のモデルを載せる
@@ -32,7 +32,6 @@ image:
   required_free_mb: 256
 
 llm:
-  provider: llama_cpp
   model_name: Qwen3.5-9B-The-Defiant-Fable-Uncensored-Heretic-NEO-IMATRIX-MAX-MTP
   base_url: http://127.0.0.1:8080/v1
   model_path: null
@@ -47,7 +46,7 @@ prompt:
   json_repair_attempts: 2
 
 threed:
-  default_provider: mock
+  default_provider: hunyuan3d-2mv
   default_model: hunyuan3d-2mv
 
 blender:

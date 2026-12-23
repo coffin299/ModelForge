@@ -10,6 +10,8 @@ class PromptEnhancementProvider(ABC):
     """画像生成 Provider とは分離した LLM Provider。"""
 
     provider_id: str
+    # このマシンの VRAM を使うか。False なら解放の実測確認をしない。
+    uses_local_vram: bool = True
 
     @abstractmethod
     async def get_status(self) -> dict[str, Any]:

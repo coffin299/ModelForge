@@ -13,7 +13,6 @@ const state = {
   threedJob: null,
   previewArtifactId: null,
   blenderProjectId: null,
-  llmProvider: "mock",
   results: [],
   setupModels: [],
   envFields: [],
@@ -129,7 +128,20 @@ async function refreshEngineStatus(refresh = false) {
   const status = await api(refresh ? "/api/engines?refresh=true" : "/api/engines");
   const box = document.getElementById("engineStatus");
   if (box) box.textContent = JSON.stringify(status, null, 2);
+  showEngineNetworkRoute(status.network);
   return status;
+}
+
+// 同意欄の取得元と実際の経路が食い違わないよう、プロキシと CA 指定を表示する。
+function showEngineNetworkRoute(network) {
+  const node = document.getElementById("engineNetworkRoute");
+  if (!node) return;
+  // プロキシと CA 指定を「名前=値」の一覧にする。
+  const entries = Object.entries({ ...(network?.proxies || {}), ...(network?.ca_env || {}) })
+    .map(([name, value]) => `${name}=${value}`);
+  node.textContent = entries.length
+    ? `この PC の設定により、次を経由して取得します: ${entries.join(" / ")}`
+    : "プロキシと CA の追加指定はありません。取得元へ直接接続します。";
 }
 
 async function refreshGpuStatus() {
@@ -154,19 +166,15 @@ async function refreshLlmStatus() {
   try {
     const status = await api("/api/llm/status");
     if (status.available) {
-      state.llmProvider = "llama_cpp";
       document.getElementById("llmStatus").textContent = status.server_running
         ? "ローカル LLM 稼働中"
         : "ローカル LLM 起動可能";
     } else {
-      state.llmProvider = "mock";
-      // 別モデルのサーバに繋がっている場合は、理由も表示する。
+      // 別モデルのサーバに繋がっている場合は、理由を表示する。
       document.getElementById("llmStatus").textContent = status.detail
-        ? `${status.detail} mock を使用`
-        : "LLM 未接続 / mock を使用";
+        || "LLM 未接続（GGUF を指定するか llama.cpp を起動してください）";
     }
   } catch (error) {
-    state.llmProvider = "mock";
     document.getElementById("llmStatus").textContent = String(error);
   }
 }
@@ -712,7 +720,6 @@ document.getElementById("enhanceBtn").onclick = async () => {
         mode: document.getElementById("enhanceMode").value,
         prompt_format: document.getElementById("promptFormat").value,
         character_id: state.characterId,
-        provider_id: state.llmProvider,
         auto_negative: document.getElementById("autoNegative").checked,
         eject_after_use: ejectAfterUse(),
       }),
@@ -755,7 +762,7 @@ document.getElementById("startTrainBtn").onclick = async () => {
   });
   const job = await api("/api/loras/training", {
     method: "POST",
-    body: JSON.stringify({ dataset_id: dataset.dataset_id, mock: true }),
+    body: JSON.stringify({ dataset_id: dataset.dataset_id }),
   });
   state.trainJobId = job.job_id;
   document.getElementById("loraOut").textContent = JSON.stringify(job, null, 2);
@@ -1159,6 +1166,8 @@ document.getElementById("installEngineBtn").onclick = async () => {
     await refreshLlmStatus();
   } catch (error) {
     statusNode.textContent = String(error);
+    // 部分的に更新された場合があるので、状態を取り直す。
+    refreshEngineStatus().catch(() => {});
   }
 };
 document.getElementById("ejectGpuBtn").onclick = async () => {

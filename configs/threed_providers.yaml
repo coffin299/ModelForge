@@ -2,10 +2,6 @@
 version: 1
 
 providers:
-  - id: mock
-    type: mock
-    enabled: true
-    role: primary_test
   - id: hunyuan3d-2mv
     type: hunyuan3d
     enabled: true

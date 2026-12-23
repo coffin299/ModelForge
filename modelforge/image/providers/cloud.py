@@ -12,6 +12,8 @@ class CloudImageProvider(ImageGenerationProvider):
     """未設定クラウド。対応していない機能を対応済みと表示しない。"""
 
     provider_type = "cloud"
+    # 推論はクラウド側で行うので、ローカル VRAM は使わない。
+    uses_local_vram = False
 
     def __init__(self, provider_id: str = "cloud") -> None:
         self.provider_id = provider_id

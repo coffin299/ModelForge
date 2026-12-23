@@ -26,8 +26,18 @@
 - 初回起動と設定画面からの環境変数 GUI 保存
 - ローカル llama-server と Diffusers Worker による単体の LLM 推論と画像生成
 
+### Removed
+
+- アプリ本体の mock（画像 / 3D / LLM の mock Provider、mock 学習、UI の選択肢、`MODELFORGE_LLM_PROVIDER`）。テスト用の代役は `tests/` だけに置く
+
+### Changed
+
+- 既定 Provider を画像は `diffusers`、3D は `hunyuan3d-2mv` にする。`.env` や YAML に残った `mock` は既定値に置き換える
+- VRAM の解放確認を省くかは Provider の宣言（`uses_local_vram`）で決め、ID 名では判定しない
+
 ### Fixed
 
+- Checkpoint / VAE / LLM のパス入力欄がラベル幅に押し込まれていたのを、一覧と同じ幅にする
 - 画面の無効モデル許可を取得 API へ渡し、CLI 向け拒否文を出さないようにする
 - Hugging Face の gated 取得失敗時に利用条件同意と HF_TOKEN を案内する
 - HF_TOKEN 設定済みでも gated アクセス権が無い場合は、トークン再設定ではなくモデルページでの同意を案内する
@@ -46,6 +56,11 @@
 - 外部 LLM サーバが指定モデルを返さない場合は、ロード済みと申告しない
 - Diffusers 環境は推移的依存まで固定し、pip の取得元を環境変数や設定ファイルで変えられないようにする
 - エンジン導入にキャンセル、全体タイムアウト、失敗時の復元を追加し、状態確認の Python 実行をキャッシュする
+- Diffusers の導入確認と Worker を隔離実行し、`PYTHONPATH` や user site のパッケージを導入済みと申告しない
+- 独立環境の pip は SHA-256 を固定した配布物だけを入れ、実際のプロキシと CA 指定を同意欄に表示する
+- エンジン導入の開始直前、digest 検証、展開でもキャンセルを反映し、展開の件数とサイズに上限を設ける
+- llama.cpp だけ更新された導入失敗を明示し、サーバ停止や再ロード失敗の後にロード済みと申告しない
+- エンジン状態の手動更新を連打しても、10 秒間は Python を起動し直さない
 
 - 起動を Python 3.11 に固定し、3.12 以降へは切り替えない
 - Eject 失敗時に次モデルをロードせず Scheduler を停止する

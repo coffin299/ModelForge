@@ -21,10 +21,10 @@
 | 領域 | 内容 |
 | --- | --- |
 | モデル管理 | レジストリ、ライセンス確認付きダウンロード、ディレクトリ走査 |
-| 画像生成 | mock / ローカル Diffusers / Forge / ComfyUI / Cloud 土台 |
+| 画像生成 | ローカル Diffusers / Forge / ComfyUI / Cloud 土台 |
 | プロンプト | Character Sheet Planner、Prompt Enhancement、Prompt Composer |
 | キャラクター | Identity Lock、Profile、Reference Set、複数視点の順次生成と承認 |
-| LoRA | 登録、Stack、Weight、互換性警告、データセット作成、mock / 外部 Worker 学習 |
+| LoRA | 登録、Stack、Weight、互換性警告、データセット作成、外部 Worker 学習 |
 | 3D / Blender | Hunyuan3D-2mv、Stable Fast 3D、GLB プレビュー、FBX Export、再取り込み |
 | 実行環境 | GPU 状態確認、低 VRAM 向けの順次ロードと使用後 eject |
 
@@ -34,7 +34,7 @@ Checkpoint / VAE / LLM はファイルパスで指定し、選択内容を保存
 
 - Forge / ComfyUI は自動インストールしません
 - Diffusers の実推論は独立 Worker 環境で行います。本体 .venv へ torch は入れません
-- 本格的な LoRA 学習は、独立 Worker または外部ツールが必要です
+- LoRA 学習には `MODELFORGE_LORA_TRAINER` で指定する外部 Worker が必要です。未設定なら学習は失敗します
 - クラウドの具体サービス Adapter は未接続です
 - 参照画像の属性は自動確定しません
 - Hunyuan3D / Stable Fast 3D は独立 Worker 環境が必要です。本体へ torch などは入れません
@@ -47,7 +47,7 @@ Checkpoint / VAE / LLM はファイルパスで指定し、選択内容を保存
 | --- | --- |
 | OS | Windows / Linux / macOS を想定。開発確認は Windows |
 | Python | 3.11 |
-| GPU | Mock UI の確認だけなら不要 |
+| GPU | 画面や管理機能の確認だけなら不要 |
 | 実画像生成 | ローカル Diffusers Worker、またはユーザー所有の Forge / ComfyUI |
 | 実プロンプト強化 | ローカル llama-server とユーザー指定の GGUF。既存サーバがあればそちらを使います |
 
@@ -75,7 +75,7 @@ start.bat
 py -3.11 -m modelforge serve
 ```
 
-ブラウザで [http://127.0.0.1:8765](http://127.0.0.1:8765) を開きます。初期 Provider は `mock` です。
+ブラウザで [http://127.0.0.1:8765](http://127.0.0.1:8765) を開きます。初期 Provider は画像が `diffusers`、3D が `hunyuan3d-2mv` です。画像を生成するには、設定画面でローカル推論エンジンを導入して Checkpoint を指定するか、Forge / ComfyUI を起動してください。テスト用の mock は廃止しました。`.env` や YAML に残った `mock` は既定の Provider に置き換えます。
 
 - 既定の待ち受けは `127.0.0.1` のローカル専用です
 - `--host 0.0.0.0` などループバック以外では `MODELFORGE_API_TOKEN` が必要です
@@ -97,8 +97,9 @@ py -3.11 -m modelforge info hunyuan3d-2mv
 - 画像生成はジョブとして開始し、実行中にキャンセルできます
 - Checkpoint / VAE / LLM は一覧選択かパス入力で指定し、次回起動時に復元します
 - 設定画面でローカル推論エンジンを導入すると、Forge や外部 llama.cpp が無くても Diffusers 画像生成と GGUF の LLM 推論ができます
-- エンジンの取得は GitHub の許可ホストだけを使い、SHA-256 とサイズが一致した llama.cpp だけを展開します。pip は推移的依存まで固定した版だけを PyPI（GPU 版 torch は download.pytorch.org）から入れ、`PIP_*` 環境変数と pip 設定ファイルは使いません。社内ミラーは使えません
-- エンジン導入はキャンセルでき、2 時間で打ち切ります。失敗やキャンセル時は元の llama.cpp と Diffusers 環境へ戻します
+- エンジンの取得は GitHub の許可ホストだけを使い、SHA-256 とサイズが一致した llama.cpp だけを展開します。pip は推移的依存まで版と SHA-256 を固定した配布物だけを PyPI（GPU 版 torch は download.pytorch.org）から入れ、`PIP_*` 環境変数と pip 設定ファイルは使いません。社内ミラーは使えません。プロキシと CA の環境変数は引き継ぎ、実際の経路を同意欄に表示します
+- エンジン導入はキャンセルでき、2 時間で打ち切ります。失敗やキャンセル時は元の llama.cpp と Diffusers 環境へ戻します。ただし llama.cpp の更新後に Diffusers が失敗した場合、llama.cpp は更新されたままになり、エラーでそう知らせます
+- Diffusers の導入確認と Worker は隔離実行（`-I`）します。`PYTHONPATH` や user site に入れたパッケージは使いません
 - 外部の LLM サーバは、`/models` が指定モデル（GGUF 名または `llm.model_name`）を返す場合だけ使います
 - `MODELFORGE_DIFFUSERS_PYTHON` で指定した環境は変更しません。`MODELFORGE_LLAMA_SERVER` は `llama-server` という名前の実行ファイルだけを受け付けます
 - llama-server を停止できない、または Diffusers の生成が実行中のときは Eject 成功にせず、次のモデルを載せません
@@ -106,7 +107,7 @@ py -3.11 -m modelforge info hunyuan3d-2mv
 - 複数視点は承認後に、同じセッションで次方向を生成します
 - 3D 入力には承認済み画像だけを使います
 - Blender が無い環境では、正常な `.blend` も再取り込みと Export 検証を常時拒否します
-- LoRA 管理から Mock 学習の開始とキャンセルができます
+- LoRA 管理から学習の開始とキャンセルができます
 - 実測できる環境では、空き VRAM が `required_free_mb` 未満だと開始しません
 - モデル取得、画像 / 3D 生成、学習の進行状況は画面のプログレスバーで確認できます
 
@@ -142,7 +143,7 @@ ModelForge/
   configs/                 保存先、モデル定義、Provider、System Prompt
   docs/                    設計とモデル取得手順
   modelforge/              ダウンロード、画像生成、3D、Blender、API、UI
-  tests/                   Mock 中心の単体テスト
+  tests/                   単体テスト。実モデルの代役はここだけに置く
   models/ loras/ llm/      ユーザーのモデル。Git 管理対象外
   generated/ data/         生成物とキャラクターデータ。Git 管理対象外
 ```
@@ -150,7 +151,7 @@ ModelForge/
 ## 開発
 
 ```bat
-py -3.11 -m unittest discover -s tests -v
+py -3.11 -m unittest discover -s tests -t . -v
 py -3.11 scripts/check_repo_safety.py
 ```
 

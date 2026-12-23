@@ -95,7 +95,6 @@ class TrainingManager:
         if dataset is None:
             raise TrainingError(f"データセットが見つかりません: {dataset_id}")
         trainer = os.environ.get("MODELFORGE_LORA_TRAINER", "").strip()
-        mock = bool(params.get("mock"))
         owner = None
         log_path = Path(self.get(job_id).get("log_path") or "")
         self._cancel_flags.setdefault(job_id, False)
@@ -116,20 +115,18 @@ class TrainingManager:
                 owner = self.gpu.acquire("training")
             if self._cancel_flags.get(job_id):
                 raise TrainingError("学習ジョブはキャンセルされました。")
-            if mock:
-                output = self._run_mock(job_id, dataset["dataset_path"])
-            elif trainer:
-                output = self._run_external(
-                    trainer,
-                    dataset["dataset_path"],
-                    params,
-                    log_path,
-                    job_id,
-                )
-            else:
+            # 学習 Worker が無ければ、成果物を作ったふりをせず失敗にする。
+            if not trainer:
                 raise TrainingError(
-                    "学習 Worker が未設定です。MODELFORGE_LORA_TRAINER を指定するか mock を使ってください。"
+                    "学習 Worker が未設定です。MODELFORGE_LORA_TRAINER を指定してください。"
                 )
+            output = self._run_external(
+                trainer,
+                dataset["dataset_path"],
+                params,
+                log_path,
+                job_id,
+            )
             if self._cancel_flags.get(job_id):
                 raise TrainingError("学習ジョブはキャンセルされました。")
             registered = self.loras.register(str(output), name=output.stem)
@@ -206,14 +203,6 @@ class TrainingManager:
         payload = self.get(job_id)
         payload["stopped"] = True
         return payload
-
-    def _run_mock(self, job_id: str, dataset_path: str) -> Path:
-        output_dir = Path(dataset_path) / "trained"
-        output_dir.mkdir(parents=True, exist_ok=True)
-        output = output_dir / f"{job_id}.safetensors"
-        # 実重みではないテスト用ダミー。Git 管理対象外ディレクトリへ置く。
-        output.write_bytes(b"MOCK_LORA")
-        return output
 
     def _run_external(
         self,

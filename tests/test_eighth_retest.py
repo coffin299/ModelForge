@@ -510,6 +510,16 @@ class EighthDownloadTests(unittest.TestCase):
             for arg in command[command.index("install") + 1:]
             if not arg.startswith(("-", "https://"))
         ]
+        # 要求ファイルで指定した分も、同じ固定条件で確認する。
+        for command in commands:
+            for arg in command:
+                if not arg.startswith("--requirement="):
+                    continue
+                text = Path(arg.split("=", 1)[1]).read_text(encoding="utf-8")
+                packages.extend(
+                    line for line in text.splitlines()
+                    if line.strip() and not line.startswith("#")
+                )
         self.assertTrue(packages)
         self.assertTrue(all("==" in item for item in packages), packages)
 

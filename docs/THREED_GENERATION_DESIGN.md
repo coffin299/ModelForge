@@ -14,12 +14,12 @@
 | ストレージ | `configs/default.yaml` と環境変数。生成物は Git 除外 |
 | Character | `characters`、Identity Lock、`character_references` |
 | Reference Set | `view_id` 付き参照画像。Multi-view 承認で追加 |
-| 画像 Provider | mock / forge / comfyui / diffusers / cloud |
+| 画像 Provider | diffusers / forge / comfyui / cloud |
 | GPU | `GpuResourceManager`。sequential と nvidia-smi |
 | 設定 | YAML、`.env.example`、環境変数 |
 | Blender 連携 | なし |
 | 3D 推論 | なし。`hunyuan3d-2mv` はダウンロード用の仮登録のみ |
-| テスト | unittest。Mock 中心。CI は実モデルを使わない |
+| テスト | unittest。`tests/` の代役 Provider を使い、CI は実モデルを使わない |
 
 既存の命名は `Provider`、`Service`、`Manager`、`new_id()` 接頭辞に揃える。既存の画像生成 API と UI は維持する。
 
@@ -96,11 +96,11 @@ Stable Fast 3D:
 
 ## 7. 実装フェーズ
 
-1. Provider Interface、Registry 参照、Job、Artifact、Mock
+1. Provider Interface、Registry 参照、Job、Artifact
 2. 入力処理、Hunyuan3D / SF3D Adapter、独立 Worker
 3. GLB / FBX Export とテクスチャ同梱。`has_mesh` と頂点数、glTF 外部参照、accessor / bufferView / FBX 配列の実体、data URI の実長、index 値の範囲、FBX の全 Geometry を検査する。指数表記の FBX 数値は拒否しない。外部 URI はモデルと同じディレクトリ配下だけを許可し、絶対パスと `..` は拒否する
 4. Blender 検出、起動、Blend 管理
 5. 再取り込みと Version 比較。編集結果は `reimport/{format}/vNNN` へ複製し、原本は上書きしない。メッシュを確認できないファイルは登録しない。Blender が無い環境では、正常な `.blend` も常時拒否する
-6. UI、プレビュー、Docs、Mock テスト
+6. UI、プレビュー、Docs、代役 Provider でのテスト
 
 実 Hunyuan3D / SF3D 推論は、ユーザーが独立環境とモデルを用意した場合だけ実行する。未導入なら成功したように見せない。

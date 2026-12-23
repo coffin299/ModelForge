@@ -11,6 +11,8 @@ class ThreeDGenerationProvider(ABC):
 
     provider_id: str
     provider_type: str
+    # このマシンの VRAM を使うか。False なら VRAM 要件と実測確認を省く。
+    uses_local_vram: bool = True
 
     @abstractmethod
     async def get_status(self) -> dict[str, Any]:

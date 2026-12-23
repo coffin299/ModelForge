@@ -32,7 +32,8 @@ from modelforge.procutil import (
 )
 from modelforge.prompt.composer import PromptComposer
 from modelforge.storage import ensure_storage_dirs
-from modelforge.threed.meshutil import inspect_mesh, write_cube_fbx, write_cube_glb
+from modelforge.threed.meshutil import inspect_mesh
+from tests.samples import write_cube_fbx, write_cube_glb
 
 _ROOT = Path(__file__).resolve().parents[1]
 

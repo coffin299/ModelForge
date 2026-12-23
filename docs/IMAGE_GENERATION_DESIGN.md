@@ -28,7 +28,7 @@ ComfyUI / Forge / 既存 Python 環境への強制インストールは行わな
 - 特定 Checkpoint / VAE を必須にしない。
 - Qwen はプロンプトエンハンス専用。画像生成モデルとして扱わない。
 - 画像、LoRA、Checkpoint、学習データは Git に置かない。
-- CI では Mock Provider を使い、実機モデルを要求しない。
+- CI では `tests/` 内の代役 Provider を使い、実機モデルを要求しない。アプリ本体に mock Provider は置かない。
 - 学習・Diffusers 推論は独立 Worker とし、本体環境へ torch 等を入れない。
 
 ## 3. 追加後の構成
@@ -70,14 +70,13 @@ modelforge/
 
 初期実装:
 
-- mock: テスト用
 - forge: 外部 Forge API
 - comfyui: 外部 ComfyUI API。Workflow は Adapter 内
 - diffusers: 独立 Worker。未導入なら明確に失敗。導入後は選択 Checkpoint から txt2img する
 - cloud: インターフェースと Capability。具体サービスは未接続の Adapter
-- llm mock / llama.cpp OpenAI 互換 API
+- LLM: llama.cpp OpenAI 互換 API
 - 画像 Checkpoint / VAE と LLM GGUF はファイルパスで指定し、`runtime/ui_prefs.json` に保存する。削除済みの保存パスは空へ落とし、未指定項目は再検証しない。LLM の名前指定は `.gguf` 必須。画像の名前指定は対応拡張子必須。手編集の不正値は GET で空へ落とす。保存失敗は UI に理由を出す
-- 外部 llama.cpp が応答すればそれを使う。応答が無く、GGUF と llama-server があるときは ModelForge がローカル起動する。自分が起動したサーバは eject 時に止める。ユーザーが先に起動したサーバは止めない。停止を確認できないときは管理記録を残して `ejected: False` とし、次の eject で同じプロセスの停止を再試行する。起動と停止はロックで直列化し、停止できないうちは新しいサーバを起動しない。起動待ち中の停止要求やキャンセルは起動を中止する。`/models` が 2xx の OpenAI 互換応答でなければ LLM サーバとみなさない。外部サーバは `/models` のモデル ID（パスと `.gguf` を除いた名前）が指定モデルと一致しなければ、利用可能ともロード済みとも申告しない。エンジン導入は依存ロックファイルを `--no-deps` で入れて `pip check` し、venv と llama.cpp は退避または作業ディレクトリで入れ替え、キャンセルや 2 時間超過では子プロセスの停止を確認してから元へ戻す。停止を確認できないときは消さず、次の導入で復元する。Worker の付け替え孤児は、直接の親子・グループ・cgroup で確認した記録を優先し、時刻だけの推定は他 Worker を除外する根拠にしない。停止確認済みの Worker は、出生前に起動した新しい Worker へ推定分を譲る。Diffusers の生成 Worker が実行中の間は eject 成功と申告しない。エンジンの取得は https の GitHub 許可ホストだけを使い、リダイレクト先も確認し、タグ形式・サイズ上限・SHA-256 を検証してから展開する
+- 外部 llama.cpp が応答すればそれを使う。応答が無く、GGUF と llama-server があるときは ModelForge がローカル起動する。自分が起動したサーバは eject 時に止める。ユーザーが先に起動したサーバは止めない。停止を確認できないときは管理記録を残して `ejected: False` とし、次の eject で同じプロセスの停止を再試行する。起動と停止はロックで直列化し、停止できないうちは新しいサーバを起動しない。起動待ち中の停止要求やキャンセルは起動を中止する。`/models` が 2xx の OpenAI 互換応答でなければ LLM サーバとみなさない。外部サーバは `/models` のモデル ID（パスと `.gguf` を除いた名前）が指定モデルと一致しなければ、利用可能ともロード済みとも申告しない。Diffusers の導入確認と Worker は `-I -B` で隔離実行し、`PYTHONPATH` と user site を読まない（Worker はファイルパスで起動する）。エンジン導入は torch と依存のロックファイルを `--no-deps --require-hashes` で入れて `pip check` し、プロキシと CA の指定は引き継いで画面に表示する。受付は同期で行い、開始前・digest 検証中・展開中のキャンセルを反映する（接続と受信の無応答中は最大 30 秒）。展開は 10,000 件と 8GiB までとする。llama.cpp 更新後の Diffusers 失敗は部分成功として知らせる。エンジン導入はvenv と llama.cpp は退避または作業ディレクトリで入れ替え、キャンセルや 2 時間超過では子プロセスの停止を確認してから元へ戻す。停止を確認できないときは消さず、次の導入で復元する。Worker の付け替え孤児は、直接の親子・グループ・cgroup で確認した記録を優先し、時刻だけの推定は他 Worker を除外する根拠にしない。停止確認済みの Worker は、出生前に起動した新しい Worker へ推定分を譲る。Diffusers の生成 Worker が実行中の間は eject 成功と申告しない。エンジンの取得は https の GitHub 許可ホストだけを使い、リダイレクト先も確認し、タグ形式・サイズ上限・SHA-256 を検証してから展開する
 
 接続できない場合はエラーを返し、成功したように見せない。
 
@@ -126,6 +125,7 @@ Forge は `/sdapi/v1/unload-checkpoint`、ComfyUI は `/free` を使う。自分
 14. 3D の status 確認は `to_thread` で行い、キャンセル済みなら生成しない。止まっていないときは `cancelled` と申告しない
 15. 画像 / 3D の GPU ロックは Worker 死亡後に解放し、次の prepare でも旧 Worker の死亡を確認する
 16. モデル取得、画像 / 3D 生成、学習の進行状況は GUI のプログレスバーへ出す。取得ジョブはファイル名、容量、全体比率を返す
+17. ローカル VRAM を使わない Provider（cloud）は `uses_local_vram = False` を宣言し、解放の実測確認と 3D の VRAM 要件を省く。Provider ID の名前では判定しない
 
 ## 8. 未検証事項
 
@@ -134,7 +134,7 @@ Forge は `/sdapi/v1/unload-checkpoint`、ComfyUI は `/free` を使う。自分
 - 実機 LoRA 学習ツールの接続
 - 実 Checkpoint による生成品質
 
-これらは Mock テストとは別に報告する。
+これらは代役 Provider のテストとは別に報告する。
 
 ## 9. 起動
 
@@ -146,7 +146,7 @@ py -3.11 -m modelforge serve
 
 `start.bat` と `serve` は Python 3.11 を要求する。`start.bat` は `py -3.11` で `.venv` を用意し、3.11 以外の `.venv` は削除せず退避する。依存が揃っていれば pip を省略する。`serve` 自体は仮想環境を作らない。画像ジョブの二重キャンセルでも finish と GPU ロック解放を最後まで行う。
 
-既定 URL は `http://127.0.0.1:8765`。初期画像生成 Provider は mock。初回起動では環境設定画面を出し、`HF_TOKEN` などを `.env` へ保存できる。`PUT /api/env` は画面の CSRF か現在の API トークンが無いと拒否する。実行ファイルパスは絶対パス・実在・許可した名前または拡張子を確認する。`MODELFORGE_API_TOKEN` は保存直後から認証へ使い、無認証では消去できない。URL 資格情報は応答で伏せ、`.env` は所有者だけが読める権限で書き、固定名 `.env.tmp` は使わない。秘密値は API 応答へ含めない。gated モデルはトークン設定後も、同じ Hugging Face アカウントで利用条件へ同意していないと取得できない。未対応の `init_image` / `denoise` は黙殺せず拒否する。画像が確定していない submitted 結果へ `result_id` は発行しない。
+既定 URL は `http://127.0.0.1:8765`。初期画像生成 Provider は diffusers、3D は hunyuan3d-2mv。旧設定の `mock` は既定値に置き換え、学習は `MODELFORGE_LORA_TRAINER` が無ければ失敗する。初回起動では環境設定画面を出し、`HF_TOKEN` などを `.env` へ保存できる。`PUT /api/env` は画面の CSRF か現在の API トークンが無いと拒否する。実行ファイルパスは絶対パス・実在・許可した名前または拡張子を確認する。`MODELFORGE_API_TOKEN` は保存直後から認証へ使い、無認証では消去できない。URL 資格情報は応答で伏せ、`.env` は所有者だけが読める権限で書き、固定名 `.env.tmp` は使わない。秘密値は API 応答へ含めない。gated モデルはトークン設定後も、同じ Hugging Face アカウントで利用条件へ同意していないと取得できない。未対応の `init_image` / `denoise` は黙殺せず拒否する。画像が確定していない submitted 結果へ `result_id` は発行しない。
 
 既定のループバック待ち受けはローカル専用で、トークン未設定の外部公開はしない。`--host 0.0.0.0` などループバック以外で待ち受ける場合は `MODELFORGE_API_TOKEN` が必要。外部 bind 時は、このマシンの LAN IP とホスト名を Host 許可へ足す。`MODELFORGE_ALLOWED_HOSTS` で追加 Host を指定できる。`evil.example` のような別名 Host は拒否する。トークン設定時は `/api/` と `/docs` に `Authorization: Bearer` または `X-ModelForge-Token` が必要。比較は定数時間で行う。モデルスキャンは `models` / `loras` / `llm` 配下だけを許可し、解決後にルート外へ出るシンボリックリンクは数えない。`.env*`、`.envrc`、`id_rsa`、`credentials.json` は読み込み拒否する。URL の認証情報・クエリの値・フラグメントは応答とエラー文で伏せ、マスク済み URL の再保存では既存値を残し、伏せ字を残した編集は拒否する。不正なポートの URL は保存前に拒否する。
 

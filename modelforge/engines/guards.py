@@ -7,7 +7,9 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import Callable
 from urllib.parse import urlsplit
+from urllib.request import getproxies
 
 from modelforge.config import AppConfig
 from modelforge.env_settings import is_allowed_executable
@@ -28,6 +30,13 @@ ALLOWED_DOWNLOAD_HOSTS = frozenset(
 LLAMA_ASSET_PREFIX = "https://github.com/ggml-org/llama.cpp/releases/download/"
 # 1 資産の上限。現行の CUDA ランタイム（約 600MB）に余裕を持たせる。
 MAX_ASSET_BYTES = 2 * 1024**3
+# TLS の検証先を差し替えられる環境変数。取得経路の表示に使う。
+_CA_ENV_NAMES = (
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+)
 # llama.cpp の nightly タグは b と数字だけ。
 _TAG_PATTERN = re.compile(r"b\d{1,8}")
 _DIGEST_PATTERN = re.compile(r"sha256:([0-9a-fA-F]{64})")
@@ -69,12 +78,42 @@ def parse_sha256_digest(digest: object) -> str:
     return match.group(1).lower()
 
 
-def verify_file_digest(path: Path, sha256: str, size: int) -> None:
+def network_route() -> dict[str, dict[str, str]]:
+    """取得と pip が実際に使うプロキシと CA 指定を、資格情報を伏せて返す。"""
+    # requests と pip は urllib と同じ方法（環境変数や Windows の設定）で決める。
+    proxies = {
+        scheme: _mask_proxy(value) for scheme, value in getproxies().items()
+    }
+    # 指定されている CA の環境変数だけを返す。
+    ca_env = {
+        name: os.environ[name] for name in _CA_ENV_NAMES if os.environ.get(name)
+    }
+    return {"proxies": proxies, "ca_env": ca_env}
+
+
+def _mask_proxy(value: str) -> str:
+    """スキーム無しの user:pass@host も伏せる。"""
+    # URL 形式はそのまま共通の伏せ字処理に渡す。
+    if "://" in value or "@" not in value:
+        return mask_url_credentials(value)
+    # 一時的にスキームを付けて解析し、付けた分は取り除く。
+    return mask_url_credentials(f"http://{value}").removeprefix("http://")
+
+
+def verify_file_digest(
+    path: Path,
+    sha256: str,
+    size: int,
+    check_abort: Callable[[], None] | None = None,
+) -> None:
     """サイズと SHA-256 が一致しなければ、取得物を消して失敗にする。"""
     actual_size = path.stat().st_size
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            # 大きい資産の照合中もキャンセルと期限を効かせる。
+            if check_abort is not None:
+                check_abort()
             digest.update(chunk)
     if actual_size == size and digest.hexdigest() == sha256:
         return

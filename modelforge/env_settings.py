@@ -93,7 +93,7 @@ ENV_FIELDS: tuple[dict[str, Any], ...] = (
         "secret": False,
         "first_launch": False,
         "restart_required": False,
-        "help": "外部学習 Worker のパスです。未設定なら Mock 以外の学習は失敗します。",
+        "help": "外部学習 Worker のパスです。未設定なら学習は失敗します。",
     },
     {
         "key": "MODELFORGE_HUNYUAN3D_PYTHON",

@@ -10,7 +10,6 @@ from modelforge.config import AppConfig
 from modelforge.errors import ProviderError
 from modelforge.threed.providers import (
     Hunyuan3DProvider,
-    MockThreeDProvider,
     StableFast3DProvider,
     ThreeDGenerationProvider,
 )
@@ -37,8 +36,6 @@ class ThreeDProviderRouter:
             raise ProviderError(f"未登録の 3D Provider です: {selected}")
         output_dir = self.config.storage.generated / "threed"
         provider_type = definition.get("type")
-        if provider_type == "mock":
-            return MockThreeDProvider(output_dir)
         if provider_type == "hunyuan3d":
             return Hunyuan3DProvider(
                 output_dir,
@@ -52,4 +49,9 @@ class ThreeDProviderRouter:
         raise ProviderError(f"未対応の 3D Provider type です: {provider_type}")
 
     def list_provider_ids(self) -> list[str]:
-        return [item["id"] for item in self.load_definitions() if item.get("enabled", True)]
+        # 廃止した mock が利用者の YAML に残っていても、一覧全体を失敗させない。
+        return [
+            item["id"]
+            for item in self.load_definitions()
+            if item.get("enabled", True) and item.get("type") != "mock"
+        ]

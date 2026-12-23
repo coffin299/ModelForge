@@ -26,7 +26,11 @@ from modelforge.errors import ModelForgeError
 from modelforge.license_gate import DownloadConsent, ensure_download_allowed
 from modelforge.registry import get_model, load_registry
 from modelforge.engines.install_control import request_install_cancel
-from modelforge.engines.setup import engine_status, install_engines
+from modelforge.engines.setup import (
+    engine_status,
+    reserve_install,
+    run_reserved_install,
+)
 from modelforge.env_settings import current_api_token, public_env_status, save_env_settings
 from modelforge.setup_state import load_setup, registry_payload, save_setup
 from modelforge.gpu.manager import GpuResourceManager
@@ -39,7 +43,6 @@ from modelforge.multiview.service import MultiViewService
 from modelforge.prompt.composer import PromptComposer
 from modelforge.prompt.enhancer import PromptEnhancer
 from modelforge.prompt.providers.llamacpp import LlamaCppPromptProvider
-from modelforge.prompt.providers.mock import MockPromptProvider
 from modelforge.prompt.system_prompt import SystemPromptManager
 from modelforge.blender.service import BlenderService
 from modelforge.storage import ensure_storage_dirs
@@ -67,7 +70,6 @@ class EnhanceRequest(BaseModel):
     mode: str = "balanced"
     prompt_format: str = "hybrid"
     character_id: str | None = None
-    provider_id: str | None = None
     auto_negative: bool | None = None
     fixed_positive: str = ""
     fixed_negative: str = ""
@@ -132,7 +134,6 @@ class UiPrefsRequest(BaseModel):
 
 class TrainRequest(BaseModel):
     dataset_id: str
-    mock: bool = False
     params: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -277,10 +278,8 @@ def create_app() -> FastAPI:
     if web_dir.is_dir():
         app.mount("/static", StaticFiles(directory=web_dir), name="static")
 
-    def llm_provider(provider_id: str | None):
-        selected = provider_id or config.image.llm_provider
-        if selected == "mock":
-            return MockPromptProvider()
+    def llm_provider():
+        """現在の設定と保存済みパスから、llama.cpp の Provider を作る。"""
         prefs = load_ui_prefs(config)
         # 保存済みパスがあれば設定ファイルより優先する。
         model_path = prefs.get("llm_model_path") or config.image.llm_model_path
@@ -297,7 +296,7 @@ def create_app() -> FastAPI:
         )
 
     # 記録が無くても、既定バックエンドへ unload を依頼できるようにする。
-    residency.register_backend("llm", lambda: llm_provider(None))
+    residency.register_backend("llm", llm_provider)
     residency.register_backend(
         "image",
         lambda: router.create(
@@ -483,7 +482,7 @@ def create_app() -> FastAPI:
     @app.post("/api/prompt/enhance")
     async def enhance_prompt(body: EnhanceRequest):
         locks = characters.get_locks(body.character_id) if body.character_id else {}
-        provider = llm_provider(body.provider_id)
+        provider = llm_provider()
         # 画像モデルが残っていれば先に eject し、LLM だけを載せる。
         await residency.prepare(
             "llm",
@@ -580,14 +579,13 @@ def create_app() -> FastAPI:
     async def llm_providers():
         return {
             "providers": [
-                {"provider_id": "mock"},
                 {"provider_id": "llama_cpp", "model_name": config.image.llm_model_name},
             ]
         }
 
     @app.get("/api/llm/status")
     async def llm_status():
-        return await llm_provider(None).get_status()
+        return await llm_provider().get_status()
 
     @app.get("/api/engines")
     async def engines_status(refresh: bool = False):
@@ -616,12 +614,16 @@ def create_app() -> FastAPI:
         # バイナリ取得と独立環境作成は、画面操作か API トークンに限る。
         _require_engine_operator(request)
         # 同意なしではバイナリ取得も独立環境作成もしない。
-        return await asyncio.to_thread(
-            install_engines,
-            config,
-            consent=body.consent,
-            llama=body.llama,
-            diffusers=body.diffusers,
+        # 受付は同期で済ませ、スレッド開始前のキャンセルも届くようにする。
+        reserve_install(consent=body.consent)
+        # 接続が切れても受付を解放できるよう、スレッドは最後まで走らせる。
+        return await asyncio.shield(
+            asyncio.to_thread(
+                run_reserved_install,
+                config,
+                llama=body.llama,
+                diffusers=body.diffusers,
+            )
         )
 
     @app.get("/api/ui/prefs")
@@ -716,7 +718,6 @@ def create_app() -> FastAPI:
     @app.post("/api/loras/training")
     async def start_training(body: TrainRequest, background_tasks: BackgroundTasks):
         params = dict(body.params)
-        params["mock"] = body.mock
         job = training.enqueue(body.dataset_id, params)
 
         async def _run() -> None:

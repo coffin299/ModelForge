@@ -78,8 +78,6 @@ class ThreeDGenerationManager:
         )
         if request.get("model_id"):
             model_id = str(request["model_id"])
-        elif provider_id == "mock":
-            model_id = "mock-3d"
         elif provider_id == "stable-fast-3d":
             model_id = "stable-fast-3d"
         else:
@@ -148,8 +146,8 @@ class ThreeDGenerationManager:
             self.residency.last_provider_ids["threed"] = job["provider_id"]
             required_mb = None
             license_info = job.get("license") or {}
-            # Mock は GPU を使わないので VRAM 要件を課さない。
-            if job["provider_id"] != "mock" and license_info.get("vram_gb"):
+            # ローカル VRAM を使わない Provider には VRAM 要件を課さない。
+            if provider.uses_local_vram and license_info.get("vram_gb"):
                 required_mb = int(float(license_info["vram_gb"]) * 1024)
             # 画像や LLM が残っていれば先に eject する。
             await self.residency.prepare(

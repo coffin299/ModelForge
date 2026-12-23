@@ -1,4 +1,4 @@
-"""低 VRAM 向けの順次ロードと eject を Mock で確認する。"""
+"""低 VRAM 向けの順次ロードと eject を代役 Provider で確認する。"""
 
 from __future__ import annotations
 
@@ -11,9 +11,12 @@ from fastapi.testclient import TestClient
 from modelforge.api.app import create_app
 from modelforge.gpu.manager import GpuResourceManager
 from modelforge.gpu.residency import ModelResidencyController
-from modelforge.image.providers.mock import MockImageProvider
-from modelforge.prompt.providers.mock import MockPromptProvider
-from modelforge.threed.providers.mock import MockThreeDProvider
+from tests.fakes import (
+    FakeImageProvider,
+    FakePromptProvider,
+    FakeThreeDProvider,
+    fake_llm,
+)
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,8 +27,8 @@ class ResidencyControllerTests(unittest.TestCase):
     def test_prepare_ejects_other_roles(self) -> None:
         gpu = GpuResourceManager(allow_unknown=True)
         residency = ModelResidencyController(gpu, eject_after_use=True, settle_ms=0)
-        llm = MockPromptProvider()
-        image = MockImageProvider(_ROOT / "generated")
+        llm = FakePromptProvider()
+        image = FakeImageProvider(_ROOT / "generated")
         asyncio.run(llm.load_model({}))
         asyncio.run(image.load_model({}))
         residency.remember("llm", llm)
@@ -39,7 +42,7 @@ class ResidencyControllerTests(unittest.TestCase):
     def test_finish_ejects_after_use(self) -> None:
         gpu = GpuResourceManager(allow_unknown=True)
         residency = ModelResidencyController(gpu, eject_after_use=True, settle_ms=0)
-        image = MockImageProvider(_ROOT / "generated")
+        image = FakeImageProvider(_ROOT / "generated")
         asyncio.run(image.load_model({}))
         residency.remember("image", image)
         event = asyncio.run(residency.finish("image", image))
@@ -47,8 +50,8 @@ class ResidencyControllerTests(unittest.TestCase):
         self.assertTrue(event["ejected"])
         self.assertFalse(image.loaded)
 
-    def test_threed_mock_unload(self) -> None:
-        provider = MockThreeDProvider(_ROOT / "generated" / "threed")
+    def test_threed_unload(self) -> None:
+        provider = FakeThreeDProvider(_ROOT / "generated" / "threed")
         asyncio.run(provider.load_model({}))
         self.assertTrue(provider.loaded)
         result = asyncio.run(provider.unload_model())
@@ -64,16 +67,17 @@ class ResidencyApiTests(unittest.TestCase):
         cls.client = TestClient(create_app())
 
     def test_enhance_then_generate_ejects(self) -> None:
-        enhanced = self.client.post(
-            "/api/prompt/enhance",
-            json={"user_input": "blue coat", "provider_id": "mock"},
-        )
+        with fake_llm():
+            enhanced = self.client.post(
+                "/api/prompt/enhance",
+                json={"user_input": "blue coat"},
+            )
         self.assertEqual(enhanced.status_code, 200)
         enhance_body = enhanced.json()
         self.assertTrue(enhance_body["residency"]["ejected"])
         generated = self.client.post(
             "/api/image/generate",
-            json={"provider_id": "mock", "positive_prompt": "api"},
+            json={"provider_id": "fake", "positive_prompt": "api"},
         )
         self.assertEqual(generated.status_code, 200)
         self.assertTrue(generated.json()["residency"]["ejected"])

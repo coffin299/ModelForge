@@ -368,6 +368,9 @@ class ModelResidencyController:
                 }
         except Exception as exc:
             result = {"ejected": False, "warning": str(exc)}
+        # ローカル VRAM を使わない Provider は、実測確認の対象から外す。
+        if not getattr(provider, "uses_local_vram", True):
+            result["uses_local_vram"] = False
         # 解放確認のため、unload 前の使用量を残す。
         result["used_mb_before"] = before.used_mb
         result["used_mb_loaded"] = self._loaded_used_mb.get(role)
@@ -427,9 +430,8 @@ class ModelResidencyController:
         """unload 後の VRAM を確認し、未検証なら明示する。"""
         snapshot = self.gpu.snapshot()
         result["snapshot"] = snapshot.__dict__
-        provider_id = str(result.get("provider_id") or "")
-        # Mock とクラウドは実 VRAM を使わないので検証対象外。
-        if provider_id in {"mock", "cloud"} or not snapshot.available:
+        # ローカル VRAM を使わないか、実測できない場合は検証できない。
+        if result.get("uses_local_vram") is False or not snapshot.available:
             result["vram_verified"] = False
             result["vram_check"] = "unverified"
             return result
@@ -457,14 +459,10 @@ class ModelResidencyController:
             result["warning"] = "Worker 終了後も VRAM 使用量が増えています。"
             return result
         # provider_id が空でも、実 GPU では解放確認を省略しない。
-        if snapshot.available and provider_id not in {"mock", "cloud"}:
-            result["ejected"] = False
-            result["vram_verified"] = False
-            result["vram_check"] = "unchanged"
-            result["warning"] = "Eject 後も VRAM 使用量が減っていません。"
-            return result
+        result["ejected"] = False
         result["vram_verified"] = False
-        result["vram_check"] = "unverified"
+        result["vram_check"] = "unchanged"
+        result["warning"] = "Eject 後も VRAM 使用量が減っていません。"
         return result
 
     def _keep_failed_resident(self, role: str, provider: Any) -> None:
@@ -489,9 +487,9 @@ class ModelResidencyController:
         # 使用量が下がっていれば回復してよい。
         if snapshot.used_mb < self._halt_used_mb:
             return True
-        # Mock / 未検証だけの成功は、実測できない場合と同じ扱いにする。
+        # VRAM 不使用や未検証だけの成功は、実測できない場合と同じ扱いにする。
         if events and all(
-            str(item.get("provider_id") or "") in {"mock", "cloud"}
+            item.get("uses_local_vram") is False
             or item.get("not_loaded") is True
             or item.get("vram_check") in {
                 "unverified",

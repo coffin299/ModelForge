@@ -15,7 +15,6 @@ from modelforge.image.providers import (
     DiffusersWorkerProvider,
     ForgeImageProvider,
     ImageGenerationProvider,
-    MockImageProvider,
 )
 
 
@@ -40,8 +39,6 @@ class ProviderRouter:
             raise ProviderError(f"未登録の Provider です: {selected}")
         output_dir = self.config.storage.generated
         provider_type = definition.get("type")
-        if provider_type == "mock":
-            return MockImageProvider(output_dir)
         if provider_type == "forge":
             base_url = os.environ.get("MODELFORGE_FORGE_URL") or definition.get("base_url")
             return ForgeImageProvider(
@@ -64,4 +61,9 @@ class ProviderRouter:
         raise ProviderError(f"未対応の Provider type です: {provider_type}")
 
     def list_provider_ids(self) -> list[str]:
-        return [item["id"] for item in self.load_definitions() if item.get("enabled", True)]
+        # 廃止した mock が利用者の YAML に残っていても、一覧全体を失敗させない。
+        return [
+            item["id"]
+            for item in self.load_definitions()
+            if item.get("enabled", True) and item.get("type") != "mock"
+        ]

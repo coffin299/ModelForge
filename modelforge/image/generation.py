@@ -366,7 +366,7 @@ class GenerationManager:
         if provider is not None and self._active_job_id == job_id:
             try:
                 result = await provider.cancel(job_id)
-                # Mock など stopped を返さない Provider は、停止依頼成功を停止済みとみなす。
+                # stopped を返さない Provider は、停止依頼成功を停止済みとみなす。
                 if "stopped" in result:
                     stopped = bool(result.get("stopped"))
             except Exception:

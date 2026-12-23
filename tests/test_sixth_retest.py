@@ -25,13 +25,14 @@ from modelforge.env_settings import public_env_status, save_env_settings
 from modelforge.errors import ProviderError, PromptError, ThreeDError
 from modelforge.gpu.manager import GpuResourceManager
 from modelforge.image.generation import GenerationManager
-from modelforge.image.providers.mock import MockImageProvider
 from modelforge.lora.service import LoraService
 from modelforge.prompt.composer import PromptComposer
 from modelforge.prompt.schema import validate_prompt_payload
 from modelforge.storage import ensure_storage_dirs
 from modelforge.threed.export import MeshExporter
-from modelforge.threed.meshutil import inspect_mesh, write_cube_fbx, write_cube_glb
+from modelforge.threed.meshutil import inspect_mesh
+from tests.fakes import FakeImageProvider
+from tests.samples import write_cube_fbx, write_cube_glb
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -416,14 +417,14 @@ class SixthPromptAndImageTests(unittest.TestCase):
             validate_prompt_payload(payload)
         validate_prompt_payload(_sheet_payload())
 
-    def test_img2img_is_rejected_and_mock_capability_is_honest(self) -> None:
-        caps = asyncio.run(MockImageProvider(self.config.storage.generated).get_capabilities())
+    def test_img2img_is_rejected_and_capability_is_honest(self) -> None:
+        caps = asyncio.run(FakeImageProvider(self.config.storage.generated).get_capabilities())
         self.assertFalse(caps["img2img"])
         with self.assertRaises(ProviderError):
             asyncio.run(
                 self.generation.generate_now(
                     {
-                        "provider_id": "mock",
+                        "provider_id": "fake",
                         "positive_prompt": "hero",
                         "init_image": "missing.png",
                         "denoise": 0.4,
@@ -434,7 +435,7 @@ class SixthPromptAndImageTests(unittest.TestCase):
         denied = client.post(
             "/api/image/generate",
             json={
-                "provider_id": "mock",
+                "provider_id": "fake",
                 "positive_prompt": "hero",
                 "init_image": "missing.png",
             },
@@ -447,13 +448,13 @@ class SixthPromptAndImageTests(unittest.TestCase):
                 "job_id": request.get("job_id"),
                 "status": "submitted",
                 "progress": 0.1,
-                "provider_id": "mock",
+                "provider_id": "fake",
             }
 
-        with patch.object(MockImageProvider, "generate", fake_generate):
+        with patch.object(FakeImageProvider, "generate", fake_generate):
             result = asyncio.run(
                 self.generation.generate_now(
-                    {"provider_id": "mock", "positive_prompt": "hero"}
+                    {"provider_id": "fake", "positive_prompt": "hero"}
                 )
             )
         self.assertEqual(result["status"], "submitted")

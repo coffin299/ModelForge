@@ -235,6 +235,11 @@ label.field {
   margin: 8px 0;
 }
 
+/* 一覧の下のパス入力欄は、ラベル列ではなく一覧と同じ幅の列に置く。 */
+label.field > select + input {
+  grid-column: 2;
+}
+
 input, select, textarea {
   width: 100%;
   border: 1px solid var(--line);
@@ -489,5 +494,9 @@ pre, .log {
   .content { overflow: visible; }
   label.field, .thumbs {
     grid-template-columns: 1fr;
+  }
+  /* 1 列表示では列指定を解除する。 */
+  label.field > select + input {
+    grid-column: auto;
   }
 }

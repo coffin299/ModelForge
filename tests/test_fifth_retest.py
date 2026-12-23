@@ -27,8 +27,6 @@ from modelforge.errors import GpuError, JobError, ProviderError, TrainingError
 from modelforge.gpu.manager import GpuResourceManager, GpuSnapshot
 from modelforge.gpu.residency import ModelResidencyController
 from modelforge.image.generation import GenerationManager
-from modelforge.image.pngutil import write_solid_png
-from modelforge.image.providers.mock import MockImageProvider
 from modelforge.lora.service import LoraService
 from modelforge.procutil import (
     _pid_alive,
@@ -41,6 +39,8 @@ from modelforge.storage import ensure_storage_dirs
 from modelforge.threed.generation import ThreeDGenerationManager
 from modelforge.training.dataset import DatasetBuilder
 from modelforge.training.manager import TrainingManager
+from tests.fakes import FakeImageProvider
+from tests.samples import write_solid_png, write_trainer_script
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -116,9 +116,9 @@ class FifthCancelTests(unittest.TestCase):
 
     def test_double_cancel_releases_gpu_lock(self) -> None:
         started = threading.Event()
-        original = MockImageProvider.generate
+        original = FakeImageProvider.generate
 
-        async def slow_generate(provider: MockImageProvider, request: dict) -> dict:
+        async def slow_generate(provider: FakeImageProvider, request: dict) -> dict:
             started.set()
             for _ in range(80):
                 if provider._jobs.get(str(request.get("job_id")), {}).get("status") == "cancelled":
@@ -145,7 +145,7 @@ class FifthCancelTests(unittest.TestCase):
                     self.generation.generate_now(
                         {
                             "job_id": job_id,
-                            "provider_id": "mock",
+                            "provider_id": "fake",
                             "positive_prompt": "double-cancel",
                         }
                     )
@@ -157,7 +157,7 @@ class FifthCancelTests(unittest.TestCase):
                 with self.assertRaises(ProviderError):
                     await task
 
-            with patch.object(MockImageProvider, "generate", slow_generate):
+            with patch.object(FakeImageProvider, "generate", slow_generate):
                 with patch(
                     "modelforge.image.generation.wait_for_workers",
                     side_effect=slow_wait,
@@ -167,7 +167,7 @@ class FifthCancelTests(unittest.TestCase):
             self.assertFalse(self.generation.residency._lock.locked())
             follow = asyncio.run(
                 self.generation.generate_now(
-                    {"provider_id": "mock", "positive_prompt": f"after-{delay}"}
+                    {"provider_id": "fake", "positive_prompt": f"after-{delay}"}
                 )
             )
             self.assertEqual(follow["status"], "completed")
@@ -175,7 +175,7 @@ class FifthCancelTests(unittest.TestCase):
     def test_completed_and_missing_cancel_do_not_overwrite(self) -> None:
         result = asyncio.run(
             self.generation.generate_now(
-                {"provider_id": "mock", "positive_prompt": "done"}
+                {"provider_id": "fake", "positive_prompt": "done"}
             )
         )
         job_id = result["job_id"]
@@ -206,7 +206,7 @@ class FifthCancelTests(unittest.TestCase):
             self.characters,
         )
         job = asyncio.run(
-            threed.generate_now({"provider_id": "mock", "views": views})
+            threed.generate_now({"provider_id": "fake", "views": views})
         )
         cancelled = asyncio.run(threed.cancel_active(job["job_id"]))
         self.assertEqual(cancelled["status"], "completed")
@@ -214,7 +214,9 @@ class FifthCancelTests(unittest.TestCase):
         write_solid_png(image_path, 64, 64)
         dataset = DatasetBuilder(self.db, self.config).build([str(image_path)])
         manager = TrainingManager(self.db, self.config, self.gpu, self.loras)
-        trained = manager.start(dataset["dataset_id"], {"mock": True})
+        trainer = write_trainer_script(_ROOT / "runtime" / "fake_trainer.py")
+        with patch.dict(os.environ, {"MODELFORGE_LORA_TRAINER": str(trainer)}):
+            trained = manager.start(dataset["dataset_id"], {})
         kept = manager.cancel(trained["job_id"])
         self.assertEqual(kept["status"], "completed")
         with self.assertRaises(TrainingError):
@@ -293,10 +295,13 @@ class FifthFollowupTests(unittest.TestCase):
         started = asyncio.Event()
 
         class SlowUnload:
+            # 実 GPU を使わない代役なので、VRAM の実測確認をしない。
+            uses_local_vram = False
+
             async def unload_model(self) -> dict:
                 started.set()
                 await asyncio.sleep(0.25)
-                return {"provider_id": "mock", "loaded": False, "ejected": True}
+                return {"provider_id": "fake", "loaded": False, "ejected": True}
 
         provider = SlowUnload()
 

@@ -31,7 +31,6 @@ from modelforge.errors import (
 from modelforge.gpu.manager import GpuResourceManager
 from modelforge.gpu.residency import ModelResidencyController
 from modelforge.image.generation import GenerationManager
-from modelforge.image.pngutil import write_solid_png
 from modelforge.image.providers.comfyui import ComfyUIImageProvider
 from modelforge.image.providers.forge import ForgeImageProvider
 from modelforge.lora.service import LoraService
@@ -41,7 +40,8 @@ from modelforge.storage import ensure_storage_dirs, resolve_scan_path, resolve_u
 from modelforge.threed.export import MeshExporter
 from modelforge.threed.generation import ThreeDGenerationManager
 from modelforge.threed.inputs import ThreeDInputProcessor
-from modelforge.threed.meshutil import inspect_mesh, write_cube_glb
+from modelforge.threed.meshutil import inspect_mesh
+from tests.samples import write_cube_glb, write_solid_png
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -159,14 +159,14 @@ class Issue2ApprovalTests(unittest.TestCase):
         asyncio.run(
             multi.generate_next(
                 session["session_id"],
-                {"provider_id": "mock", "positive_prompt": "hero"},
+                {"provider_id": "fake", "positive_prompt": "hero"},
             )
         )
         with self.assertRaises(JobError):
             asyncio.run(
                 multi.generate_next(
                     session["session_id"],
-                    {"provider_id": "mock", "positive_prompt": "hero"},
+                    {"provider_id": "fake", "positive_prompt": "hero"},
                 )
             )
 
@@ -192,7 +192,7 @@ class Issue2ApprovalTests(unittest.TestCase):
             asyncio.run(
                 self.threed.generate_now(
                     {
-                        "provider_id": "mock",
+                        "provider_id": "fake",
                         "views": {
                             "front": str(same),
                             "left": str(same),
@@ -208,7 +208,7 @@ class Issue2ApprovalTests(unittest.TestCase):
         views["back"] = str(broken)
         with self.assertRaises(Exception):
             asyncio.run(
-                self.threed.generate_now({"provider_id": "mock", "views": views})
+                self.threed.generate_now({"provider_id": "fake", "views": views})
             )
 
 
@@ -236,7 +236,7 @@ class Issue3PromptTests(unittest.TestCase):
         result = asyncio.run(
             self.generation.generate_now(
                 {
-                    "provider_id": "mock",
+                    "provider_id": "fake",
                     "character_id": profile["character_id"],
                     "positive_prompt": "blue hair only",
                 }
@@ -251,7 +251,7 @@ class Issue3PromptTests(unittest.TestCase):
             asyncio.run(
                 self.generation.generate_now(
                     {
-                        "provider_id": "mock",
+                        "provider_id": "fake",
                         "llm_payload": {"broken": True},
                     }
                 )
@@ -260,7 +260,7 @@ class Issue3PromptTests(unittest.TestCase):
             asyncio.run(
                 self.generation.generate_now(
                     {
-                        "provider_id": "mock",
+                        "provider_id": "fake",
                         "character_id": "missing-character",
                     }
                 )
@@ -351,7 +351,7 @@ class Issue4ArtifactTests(unittest.TestCase):
         job = asyncio.run(
             self.manager.generate_now(
                 {
-                    "provider_id": "mock",
+                    "provider_id": "fake",
                     "character_id": profile["character_id"],
                     "views": views,
                 }

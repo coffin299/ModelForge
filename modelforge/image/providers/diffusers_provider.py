@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
+import sys
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -21,6 +21,8 @@ from modelforge.threed.providers.worker import (
     worker_process_state,
 )
 
+# 独立環境には本体が入っていないので、Worker はファイルパスで起動する。
+_WORKER_SCRIPT = Path(__file__).resolve().parents[2] / "workers" / "diffusers_worker.py"
 # 生成スレッドの実体を追跡する。asyncio 側のキャンセルではスレッドは止まらない。
 _EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="modelforge-diffusers")
 _JOBS_LOCK = threading.Lock()
@@ -83,13 +85,17 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
         return str(python)
 
     def _worker_env(self) -> dict[str, str]:
-        """Worker から本体パッケージを読めるようにする。"""
-        config = load_config()
-        current = os.environ.get("PYTHONPATH", "")
-        root = str(config.root)
-        joined = root if not current else root + os.pathsep + current
-        # 独立環境にも pycache を書かせない。
-        return {"PYTHONPATH": joined, "PYTHONDONTWRITEBYTECODE": "1"}
+        """Worker の子プロセスにも pycache を書かせない。"""
+        return {"PYTHONDONTWRITEBYTECODE": "1"}
+
+    def _worker_args(self, command: str) -> list[str]:
+        """状態確認と同じ隔離条件で、Worker スクリプトを起動する引数を返す。"""
+        # -I で PYTHONPATH と user site を無視し、表示と実行の import 先を揃える。
+        # -I は PYTHONUTF8 も無視するので、本体と同じ文字コードを明示する。
+        return [
+            "-I", "-B", "-X", f"utf8={sys.flags.utf8_mode}",
+            str(_WORKER_SCRIPT), command,
+        ]
 
     async def get_status(self) -> dict[str, Any]:
         try:
@@ -97,7 +103,7 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
                 run_worker_job,
                 f"status-{self.provider_id}",
                 self._python(),
-                ["-m", "modelforge.workers.diffusers_worker", "status"],
+                self._worker_args("status"),
                 None,
                 15,
                 self._worker_env(),
@@ -142,7 +148,7 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
             run_worker_job,
             job_id,
             python,
-            ["-m", "modelforge.workers.diffusers_worker", "generate"],
+            self._worker_args("generate"),
             payload,
             int(request.get("timeout_seconds") or 900),
             self._worker_env(),

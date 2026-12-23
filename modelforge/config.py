@@ -12,6 +12,10 @@ import yaml
 from modelforge.errors import ConfigError
 from modelforge.paths import env_or_default, find_repo_root, resolve_path
 
+# 設定が無いときの Provider。
+_DEFAULT_IMAGE_PROVIDER = "diffusers"
+_DEFAULT_THREED_PROVIDER = "hunyuan3d-2mv"
+
 
 @dataclass(frozen=True)
 class StorageConfig:
@@ -54,7 +58,6 @@ class ImageRuntimeConfig:
     enhance_mode: str
     auto_negative: bool
     json_repair_attempts: int
-    llm_provider: str
     llm_base_url: str
     llm_model_name: str
     llm_model_path: str | None
@@ -224,9 +227,12 @@ def load_config(root: Path | None = None) -> AppConfig:
     # 既定は Character Sheet Planner の v2。
     prompt_version = str(prompt_raw.get("system_prompt_version", "v2"))
     image = ImageRuntimeConfig(
-        default_provider=env_or_default(
-            "MODELFORGE_IMAGE_PROVIDER",
-            str(image_raw.get("default_provider", "mock")),
+        default_provider=_current_provider(
+            env_or_default(
+                "MODELFORGE_IMAGE_PROVIDER",
+                str(image_raw.get("default_provider", _DEFAULT_IMAGE_PROVIDER)),
+            ),
+            _DEFAULT_IMAGE_PROVIDER,
         ),
         gpu_mode=str(image_raw.get("gpu_mode", "sequential")),
         allow_unknown_vram=bool(image_raw.get("allow_unknown_vram", True)),
@@ -243,10 +249,6 @@ def load_config(root: Path | None = None) -> AppConfig:
         enhance_mode=str(prompt_raw.get("default_enhance_mode", "balanced")),
         auto_negative=bool(prompt_raw.get("auto_negative", True)),
         json_repair_attempts=int(prompt_raw.get("json_repair_attempts", 2)),
-        llm_provider=env_or_default(
-            "MODELFORGE_LLM_PROVIDER",
-            str(llm_raw.get("provider", "llama_cpp")),
-        ),
         llm_base_url=env_or_default(
             "MODELFORGE_LLM_BASE_URL",
             str(llm_raw.get("base_url", "http://127.0.0.1:8080/v1")),
@@ -272,9 +274,12 @@ def load_config(root: Path | None = None) -> AppConfig:
         str(blender_raw.get("executable") or ""),
     ) or None
     threed = ThreeDRuntimeConfig(
-        default_provider=env_or_default(
-            "MODELFORGE_THREED_PROVIDER",
-            str(threed_raw.get("default_provider", "mock")),
+        default_provider=_current_provider(
+            env_or_default(
+                "MODELFORGE_THREED_PROVIDER",
+                str(threed_raw.get("default_provider", _DEFAULT_THREED_PROVIDER)),
+            ),
+            _DEFAULT_THREED_PROVIDER,
         ),
         default_model=str(threed_raw.get("default_model", "hunyuan3d-2mv")),
         providers_path=resolve_path("./configs/threed_providers.yaml", repo_root),
@@ -294,6 +299,12 @@ def load_config(root: Path | None = None) -> AppConfig:
         image=image,
         threed=threed,
     )
+
+
+def _current_provider(value: str, default: str) -> str:
+    """廃止した mock が .env や YAML に残っていれば、既定 Provider に置き換える。"""
+    # 古い .env.example を写した環境でも起動できるようにする。
+    return default if value.strip().lower() == "mock" else value
 
 
 def _optional_mb(value: Any) -> int | None:

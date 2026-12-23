@@ -14,7 +14,7 @@ import threading
 import time
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import requests
 
@@ -23,6 +23,7 @@ from modelforge.download.http import download_http
 from modelforge.engines.guards import (
     LLAMA_ASSET_PREFIX,
     MAX_ASSET_BYTES,
+    network_route,
     parse_sha256_digest,
     validate_download_url,
     validate_release_tag,
@@ -32,9 +33,10 @@ from modelforge.engines.guards import assert_isolated_python as _assert_isolated
 from modelforge.engines.install_control import (
     InstallAborted,
     InstallStopUnconfirmed,
+    begin_install,
     check_abort,
+    end_install,
     install_running,
-    install_session,
     isolated_env,
     run_step,
 )
@@ -47,18 +49,27 @@ _LLAMA_LATEST = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest
 _LLAMA_TAG = "https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/{tag}"
 # latest 本文の "**Nightly build:** b1234" からタグ部分を取る。
 _NIGHTLY_PATTERN = re.compile(r"Nightly build:[*\s]*([^\s*]+)")
-# 独立環境へ入れる版を固定する。torch 以外は diffusers-lock.txt で推移的依存まで固定する。
-_TORCH_PIN = "torch==2.6.0"
+# 独立環境へ入れる版と SHA-256 を固定する。torch は取得元が違うので別ファイル。
 _TORCH_CUDA_INDEX = "https://download.pytorch.org/whl/cu124"
 _PYPI_INDEX = "https://pypi.org/simple"
+_TORCH_LOCK_FILE = Path(__file__).with_name("torch-lock.txt")
 _LOCK_FILE = Path(__file__).with_name("diffusers-lock.txt")
+# 接続と受信の無応答を打ち切る秒数。この間はキャンセルが届かない。
+_SOCKET_TIMEOUT_SECONDS = 30
+# 展開爆弾を防ぐ上限。現行の llama.cpp 配布物より十分大きい。
+_MAX_ARCHIVE_MEMBERS = 10_000
+_MAX_EXPANDED_BYTES = 8 * 1024**3
 # 導入済み内容の指紋。一致すれば作り直さない。
 _LOCK_MARKER = "modelforge-lock.sha256"
 # 状態確認の import が固まっても API を止めない。
 _IMPORT_TIMEOUT_SECONDS = 60
 # 状態確認の結果を使い回す秒数。
 _IMPORT_CACHE_SECONDS = 300
+# 手動更新が続いても、この秒数の間は Python を起こし直さない。
+_REFRESH_MIN_SECONDS = 10
 _IMPORT_CACHE: dict[str, tuple[float, bool]] = {}
+# 手動更新で最後に確認した時刻。
+_IMPORT_FORCED: dict[str, float] = {}
 _IMPORT_CACHE_LOCK = threading.Lock()
 # 導入は同時に 1 件だけ。
 _INSTALL_LOCK = threading.Lock()
@@ -77,8 +88,12 @@ def engine_status(config: AppConfig, *, refresh: bool = False) -> dict[str, Any]
         "diffusers_python": str(python) if python else None,
         # 導入中は venv を掴まないよう、確認を実行しない。
         "diffusers_ready": False if installing else _cached_importable(python, refresh),
+        # 更新を間引いたかどうかが分かるよう、確認からの経過秒も返す。
+        "diffusers_check_age_seconds": None if installing else _check_age(python),
         "install_running": installing,
         "gpu": GpuResourceManager().snapshot().available,
+        # 同意画面へ、実際の取得経路を表示する。
+        "network": network_route(),
     }
 
 
@@ -87,17 +102,33 @@ def _cached_importable(python: Path | None, refresh: bool) -> bool:
     if python is None:
         return False
     requested = time.monotonic()
+    key = str(python)
     # 待っている間に他の呼び出しが確認し終えたら、その結果を使う。
     with _IMPORT_CACHE_LOCK:
-        cached = _IMPORT_CACHE.get(str(python))
+        cached = _IMPORT_CACHE.get(key)
         if cached is not None:
             checked_at, ready = cached
             recent = requested - checked_at < _IMPORT_CACHE_SECONDS
-            if checked_at > requested or (recent and not refresh):
+            # 直前に手動更新していれば、連打では確認し直さない。
+            forced_at = _IMPORT_FORCED.get(key, float("-inf"))
+            throttled = refresh and requested - forced_at < _REFRESH_MIN_SECONDS
+            if checked_at > requested or throttled or (recent and not refresh):
                 return ready
         ready = _diffusers_importable(python)
-        _IMPORT_CACHE[str(python)] = (time.monotonic(), ready)
+        finished = time.monotonic()
+        _IMPORT_CACHE[key] = (finished, ready)
+        # 手動更新の時刻を残し、次の連打を間引く。
+        if refresh:
+            _IMPORT_FORCED[key] = finished
         return ready
+
+
+def _check_age(python: Path | None) -> int | None:
+    """import 確認の結果が何秒前のものかを返す。"""
+    cached = _IMPORT_CACHE.get(str(python)) if python is not None else None
+    if cached is None:
+        return None
+    return int(time.monotonic() - cached[0])
 
 
 def install_engines(
@@ -108,36 +139,71 @@ def install_engines(
     diffusers: bool = True,
 ) -> dict[str, Any]:
     """同意があるときだけ、runtime/engines へローカルエンジンを入れる。"""
+    reserve_install(consent=consent)
+    return run_reserved_install(config, llama=llama, diffusers=diffusers)
+
+
+def reserve_install(*, consent: bool) -> None:
+    """導入の受付を同期で済ませ、直後のキャンセルが必ず届くようにする。
+
+    成功した場合は、必ず run_reserved_install を呼んで受付を解放する。
+    """
     # 同意なしの取得・環境作成はしない。
     if not consent:
         raise ConfigError("ローカル推論エンジンの導入には同意が必要です。")
     # 並行導入は同じファイルや venv を壊すので、後から来た方を断る。
     if not _INSTALL_LOCK.acquire(blocking=False):
         raise ConfigError("ローカル推論エンジンの導入が既に実行中です。")
+    # ここからキャンセル要求と全体の期限が有効になる。
+    begin_install()
+
+
+def run_reserved_install(
+    config: AppConfig,
+    *,
+    llama: bool = True,
+    diffusers: bool = True,
+) -> dict[str, Any]:
+    """reserve_install 済みの導入を実行し、受付を解放する。"""
     try:
         result: dict[str, Any] = {"llama": None, "diffusers": None}
-        with install_session():
-            try:
-                if llama:
-                    result["llama"] = _install_llama(config)
-                if diffusers:
-                    check_abort()
-                    result["diffusers"] = _install_diffusers(config)
-            except InstallStopUnconfirmed:
+        try:
+            # 開始前に届いたキャンセルは、何も変更せずに反映する。
+            check_abort()
+            if llama:
+                result["llama"] = _install_llama(config)
+            if diffusers:
+                check_abort()
+                result["diffusers"] = _install_diffusers(config)
+        except InstallStopUnconfirmed as exc:
+            if result["llama"] is None:
                 raise
-            except InstallAborted as exc:
-                # 先に完了した分は残るので、実態をそのまま伝える。
-                done = " llama.cpp の更新は完了しています。" if result["llama"] else ""
-                raise InstallAborted(
-                    f"{exc} 途中の変更は元に戻しました。{done}"
-                ) from exc
-            finally:
-                # 次の状態確認は実測し直す。
-                _IMPORT_CACHE.clear()
+            raise InstallStopUnconfirmed(f"{exc}{_partial_note(result)}") from exc
+        except InstallAborted as exc:
+            # 先に完了した分は残るので、実態をそのまま伝える。
+            raise InstallAborted(
+                f"{exc} 途中の変更は元に戻しました。{_partial_note(result)}"
+            ) from exc
+        except Exception as exc:
+            # llama.cpp だけ更新された場合は、失敗理由と一緒に知らせる。
+            if result["llama"] is None:
+                raise
+            raise ConfigError(f"{exc}{_partial_note(result)}") from exc
+        finally:
+            # 次の状態確認は実測し直す。
+            _IMPORT_CACHE.clear()
+            end_install()
         result["status"] = engine_status(config)
         return result
     finally:
         _INSTALL_LOCK.release()
+
+
+def _partial_note(result: dict[str, Any]) -> str:
+    """部分成功があれば、完了済みの内容を文章で返す。"""
+    if result["llama"] is None:
+        return ""
+    return " llama.cpp の更新は完了しています（Diffusers は未完了です）。"
 
 
 def _install_llama(config: AppConfig) -> dict[str, Any]:
@@ -165,14 +231,19 @@ def _install_llama(config: AppConfig) -> dict[str, Any]:
             download_http(
                 asset["url"],
                 archive,
-                timeout_seconds=config.download.timeout_seconds,
+                # 接続待ちの間はキャンセルできないので、短めに区切る。
+                timeout_seconds=min(
+                    config.download.timeout_seconds, _SOCKET_TIMEOUT_SECONDS
+                ),
                 retries=config.download.retries,
                 partial_suffix=config.download.partial_suffix,
                 validate_url=validate_download_url,
                 max_bytes=asset["size"],
                 check_abort=check_abort,
             )
-            verify_file_digest(archive, asset["sha256"], asset["size"])
+            verify_file_digest(
+                archive, asset["sha256"], asset["size"], check_abort
+            )
             archives.append(archive)
         for archive in archives:
             check_abort()
@@ -284,8 +355,10 @@ def _build_venv(config: AppConfig, venv_dir: Path, torch_index: str) -> Path:
         str(python), "-I", "-B", "-m", "pip", "--isolated", "install",
         # ロックに無い依存は入れず、setup.py を実行する sdist も使わない。
         "--no-deps", "--only-binary=:all:",
+        # 固定した SHA-256 と一致しない配布物は入れない。
+        "--require-hashes",
     ]
-    _run_pip(pip + [_TORCH_PIN, "--index-url", torch_index])
+    _run_pip(pip + ["--index-url", torch_index, f"--requirement={_TORCH_LOCK_FILE}"])
     _run_pip(pip + ["--index-url", _PYPI_INDEX, f"--requirement={_LOCK_FILE}"])
     # ロックに漏れがあれば pip check で失敗させる。
     if venv_dir.is_dir():
@@ -297,13 +370,16 @@ def _build_venv(config: AppConfig, venv_dir: Path, torch_index: str) -> Path:
             raise ConfigError("固定した依存に不足があります: " + (stdout or stderr))
     if not _diffusers_importable(python):
         raise ConfigError("Diffusers Worker の依存関係を確認できませんでした。")
+    # import 確認中に届いたキャンセルは、旧環境へ戻して反映する。
+    check_abort()
     return python
 
 
 def _lock_fingerprint(torch_index: str) -> str:
     """固定内容と torch の取得元から指紋を作る。"""
-    digest = hashlib.sha256(_LOCK_FILE.read_bytes())
-    digest.update(f"{_TORCH_PIN}|{torch_index}".encode("utf-8"))
+    digest = hashlib.sha256(_TORCH_LOCK_FILE.read_bytes())
+    digest.update(_LOCK_FILE.read_bytes())
+    digest.update(torch_index.encode("utf-8"))
     return digest.hexdigest()
 
 
@@ -343,16 +419,15 @@ def _diffusers_importable(python: Path | None) -> bool:
     """独立 Python で torch と diffusers が読めるかを返す。"""
     if python is None:
         return False
-    env = os.environ.copy()
-    # 確認実行でも pycache を作らない。
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
     try:
         completed = subprocess.run(
-            [str(python), "-c", "import diffusers, torch"],
+            # -I と PYTHON* 除外で、外部パスのパッケージを読まない。-B は pycache 抑止。
+            [str(python), "-I", "-B", "-c", "import diffusers, torch"],
             capture_output=True,
             text=True,
+            errors="replace",
             check=False,
-            env=env,
+            env=isolated_env(),
             timeout=_IMPORT_TIMEOUT_SECONDS,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -430,13 +505,16 @@ def _nightly_tag(latest: dict[str, Any]) -> str:
 def _github_json(url: str) -> dict[str, Any]:
     """GitHub API の JSON を読む。リダイレクトは追わない。"""
     validate_download_url(url)
+    # 問い合わせの前後でキャンセルと期限を確認する。
+    check_abort()
     try:
         response = requests.get(
             url,
             headers={"Accept": "application/vnd.github+json"},
-            timeout=30,
+            timeout=_SOCKET_TIMEOUT_SECONDS,
             allow_redirects=False,
         )
+        check_abort()
         response.raise_for_status()
         if response.status_code != 200:
             raise DownloadError(
@@ -476,9 +554,12 @@ def _extract_zip(archive: Path, dest_dir: Path) -> None:
     dest_dir.mkdir(parents=True, exist_ok=True)
     root = dest_dir.resolve()
     with zipfile.ZipFile(archive) as handle:
-        for info in handle.infolist():
+        members = handle.infolist()
+        # 展開前に、件数と宣言上の展開サイズを確かめる。
+        _check_archive_limits(len(members), sum(item.file_size for item in members))
+        for info in members:
             _assert_inside(root, dest_dir, info.filename)
-        handle.extractall(dest_dir)
+        handle.extractall(dest_dir, members=_abortable(members))
 
 
 def _extract_tar(archive: Path, dest_dir: Path) -> None:
@@ -486,12 +567,34 @@ def _extract_tar(archive: Path, dest_dir: Path) -> None:
     dest_dir.mkdir(parents=True, exist_ok=True)
     root = dest_dir.resolve()
     with tarfile.open(archive, "r:gz") as handle:
-        for member in handle.getmembers():
+        members: list[tarfile.TarInfo] = []
+        total = 0
+        # getmembers は全体を展開して読むので、1 件ずつ読み上限で打ち切る。
+        for member in handle:
+            check_abort()
             # シンボリックリンク経由の脱出を防ぐ。
             if member.issym() or member.islnk():
                 raise DownloadError(f"不正なアーカイブリンクです: {member.name}")
             _assert_inside(root, dest_dir, member.name)
-        handle.extractall(dest_dir)
+            members.append(member)
+            total += member.size
+            _check_archive_limits(len(members), total)
+        handle.extractall(dest_dir, members=_abortable(members))
+
+
+def _check_archive_limits(count: int, total_bytes: int) -> None:
+    """件数か展開サイズが上限を超える配布物は展開しない。"""
+    if count > _MAX_ARCHIVE_MEMBERS or total_bytes > _MAX_EXPANDED_BYTES:
+        raise DownloadError(
+            f"アーカイブが展開の上限を超えています: {count} 件 / {total_bytes} バイト"
+        )
+
+
+def _abortable(members: list[Any]) -> Iterator[Any]:
+    """1 件展開するごとに、キャンセルと期限を確認する。"""
+    for member in members:
+        check_abort()
+        yield member
 
 
 def _host_python() -> str:
