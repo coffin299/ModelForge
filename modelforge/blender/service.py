@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,10 @@ class BlenderService:
         self.artifacts = artifacts
 
     def _saved_executable(self) -> str | None:
+        env_path = os.environ.get("MODELFORGE_BLENDER_PATH", "").strip()
+        # GUI で保存した環境変数を、起動時設定より優先する。
+        if env_path:
+            return env_path
         saved = self.config.storage.runtime / "blender_path.txt"
         if saved.is_file():
             text = saved.read_text(encoding="utf-8").strip()

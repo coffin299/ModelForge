@@ -10,7 +10,7 @@ from typing import Any
 from modelforge.character.service import CharacterService
 from modelforge.config import AppConfig
 from modelforge.db.store import Database, new_id, utc_now
-from modelforge.errors import ProviderError
+from modelforge.errors import JobError, ProviderError
 from modelforge.gpu.manager import GpuResourceManager
 from modelforge.gpu.residency import ModelResidencyController
 from modelforge.image.jobs import JobScheduler
@@ -52,6 +52,8 @@ class GenerationManager:
         # 実行中キャンセルで Provider へ割り込むために保持する。
         self._active_provider = None
         self._active_job_id = None
+        # 後始末中のジョブ。二重キャンセルで finally を中断させない。
+        self._cleanup_jobs: set[str] = set()
         # 共有されていなければ、この Manager 専用の常駐制御を作る。
         self.residency = residency or ModelResidencyController(
             gpu,
@@ -129,6 +131,12 @@ class GenerationManager:
             required_mb=request.get("required_mb") or self.config.image.required_free_mb,
             eject_after_use=request.get("eject_after_use"),
         )
+        # API の BackgroundTasks 経路でもキャンセルが生成タスクへ届くようにする。
+        current_task = asyncio.current_task()
+        previous_task = self.jobs._tasks.get(job_id)
+        if current_task is not None:
+            self.jobs._tasks[job_id] = current_task
+        cancelled_by_task = False
         owner = None
         eject_event = None
         result: dict[str, Any] | None = None
@@ -229,46 +237,82 @@ class GenerationManager:
             self.db.update_job(job_id, status=result.get("status", "completed"), progress=1.0)
             result["result_id"] = result_id
             result["metadata"] = metadata
-            return result
+        except asyncio.CancelledError:
+            # タスク割り込みでも失敗扱いにせず、後始末へ進む。
+            cancelled_by_task = True
+            self.jobs._cancel_flags[job_id] = True
         except Exception as exc:
             # キャンセル完了は Worker 停止後に確定する。失敗だけ先に記録する。
             if not self.jobs.is_cancelled(job_id):
                 self.db.update_job(job_id, status="failed", error_message=str(exc))
             raise
         finally:
-            # Worker が死ぬ前にロックを返すと、次モデルと二重常駐し得る。
-            workers_stopped = await asyncio.to_thread(wait_for_workers)
-            finish_token = owner or self.residency._owner_token
-            # 使用後に画像モデルを VRAM から外し、次工程へ渡す。キャンセル時も必ず外す。
+            # 二重キャンセルでも finish とロック解放を最後まで走らせる。
+            self._cleanup_jobs.add(job_id)
             try:
-                if not workers_stopped:
-                    # 次 prepare は halt で拒否する。ロックだけは finally の finish で返す。
-                    self.residency._halt("Worker が停止していないため Scheduler を止めます。")
-                eject_event = await self.residency.finish(
-                    "image",
-                    provider,
-                    owner_token=finish_token,
+                eject_event = await asyncio.shield(
+                    self._cleanup_after_generate(job_id, provider, owner)
                 )
             finally:
-                # Worker が残っている間は GPU 役割を残し、次ジョブを開始させない。
-                if owner and workers_stopped:
-                    self.gpu.release("image", owner)
-                self._active_provider = None
-                self._active_job_id = None
-            if self.jobs.is_cancelled(job_id):
-                # 止まっていないのに cancelled と申告しない。
-                self.db.update_job(
-                    job_id,
-                    status="cancelled" if workers_stopped else "cancelling",
-                )
-            if not workers_stopped:
-                raise ProviderError("Worker が停止していないため GPU ロックを解放しません。")
+                self._cleanup_jobs.discard(job_id)
+                # この生成が登録したタスクだけ外す。
+                if (
+                    current_task is not None
+                    and self.jobs._tasks.get(job_id) is current_task
+                ):
+                    if previous_task is not None and previous_task is not current_task:
+                        self.jobs._tasks[job_id] = previous_task
+                    else:
+                        self.jobs._tasks.pop(job_id, None)
             if result is not None:
                 result["residency"] = {
                     "role": "image",
                     "ejected": bool(eject_event and eject_event.get("ejected", True)),
                     "event": eject_event,
                 }
+        if cancelled_by_task:
+            raise ProviderError("画像生成はキャンセルされました。")
+        return result
+
+    async def _cleanup_after_generate(
+        self,
+        job_id: str,
+        provider: Any,
+        owner: str | None,
+    ) -> dict[str, Any] | None:
+        """Worker 停止を待ってから eject し、GPU ロックを返す。"""
+        # Worker が死ぬ前にロックを返すと、次モデルと二重常駐し得る。
+        workers_stopped = await asyncio.to_thread(wait_for_workers)
+        finish_token = owner or self.residency._owner_token
+        eject_event = None
+        # 使用後に画像モデルを VRAM から外し、次工程へ渡す。キャンセル時も必ず外す。
+        try:
+            if not workers_stopped:
+                # 次 prepare は halt で拒否する。ロックだけは finally の finish で返す。
+                self.residency._halt("Worker が停止していないため Scheduler を止めます。")
+            eject_event = await self.residency.finish(
+                "image",
+                provider,
+                owner_token=finish_token,
+            )
+        finally:
+            # Worker が残っている間は GPU 役割を残し、次ジョブを開始させない。
+            if owner and workers_stopped:
+                self.gpu.release("image", owner)
+            self._active_provider = None
+            self._active_job_id = None
+        if self.jobs.is_cancelled(job_id):
+            current = self.db.get_job(job_id) or {}
+            # 完了済み結果をキャンセルで塗り替えない。
+            if current.get("status") not in {"completed", "failed"}:
+                # 止まっていないのに cancelled と申告しない。
+                self.db.update_job(
+                    job_id,
+                    status="cancelled" if workers_stopped else "cancelling",
+                )
+        if not workers_stopped:
+            raise ProviderError("Worker が停止していないため GPU ロックを解放しません。")
+        return eject_event
 
     async def start_job(self, request: dict[str, Any]) -> dict[str, Any]:
         """ジョブを登録してバックグラウンド実行し、すぐ job_id を返す。"""
@@ -289,9 +333,25 @@ class GenerationManager:
 
     async def cancel_active(self, job_id: str) -> dict[str, Any]:
         """実行中ジョブへキャンセルを伝え、Provider 側も止める。"""
+        job = self.db.get_job(job_id)
+        # 存在しないジョブを cancelled として作らない。
+        if job is None:
+            raise JobError(f"ジョブが見つかりません: {job_id}")
+        # 完了済み・失敗済み・確定キャンセルは状態を上書きしない。
+        if job["status"] in {"completed", "failed", "cancelled"}:
+            payload = dict(job)
+            payload["stopped"] = True
+            return payload
+        already_cancelling = self.jobs.is_cancelled(job_id) or job["status"] == "cancelling"
         self.jobs._cancel_flags[job_id] = True
         task = self.jobs._tasks.get(job_id)
-        if task and not task.done():
+        # 初回だけ生成タスクへ割り込み、後始末中の再 cancel はしない。
+        if (
+            not already_cancelling
+            and job_id not in self._cleanup_jobs
+            and task
+            and not task.done()
+        ):
             task.cancel()
         provider = self._active_provider
         stopped = True
@@ -304,13 +364,18 @@ class GenerationManager:
             except Exception:
                 # Provider 側キャンセル失敗でもフラグは残す。
                 stopped = False
-        if not stopped and self._active_job_id == job_id:
-            self.db.update_job(job_id, status="cancelling")
+        if job_id in self._cleanup_jobs or (not stopped and self._active_job_id == job_id):
+            current = self.db.get_job(job_id) or job
+            # 後始末中は cancelled と確定しない。
+            if current.get("status") not in {"completed", "failed", "cancelled"}:
+                self.db.update_job(job_id, status="cancelling")
             payload = self.db.get_job(job_id) or {"job_id": job_id}
-            payload["status"] = "cancelling"
-            payload["stopped"] = False
+            payload["status"] = payload.get("status") or "cancelling"
+            payload["stopped"] = False if payload.get("status") == "cancelling" else True
             return payload
-        self.db.update_job(job_id, status="cancelled")
+        current = self.db.get_job(job_id) or job
+        if current.get("status") not in {"completed", "failed"}:
+            self.db.update_job(job_id, status="cancelled")
         payload = self.db.get_job(job_id) or {"job_id": job_id, "status": "cancelled"}
         payload["stopped"] = True
         return payload

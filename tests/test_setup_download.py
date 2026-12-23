@@ -23,6 +23,13 @@ class SetupDownloadApiTests(unittest.TestCase):
         self.assertIn("モデルダウンロード", response.text)
         self.assertIn("モデルファイルのパス", response.text)
         self.assertIn("GGUF ファイルのパス", response.text)
+        self.assertIn("downloadProgressBar", response.text)
+        self.assertIn("imageProgressBar", response.text)
+        self.assertIn("threedProgressBar", response.text)
+        self.assertIn("trainProgressBar", response.text)
+        self.assertIn("allowDisabled", response.text)
+        self.assertNotIn("userbox", response.text)
+        self.assertNotIn(">admin<", response.text)
 
     def test_setup_and_registry(self) -> None:
         setup = self.client.get("/api/setup")
@@ -41,6 +48,17 @@ class SetupDownloadApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 400)
         self.assertTrue(response.json()["detail"])
+
+    def test_disabled_model_needs_allow_flag(self) -> None:
+        response = self.client.post(
+            "/api/models/stable-fast-3d/download",
+            json={"accept_license": True, "allow_disabled": False},
+        )
+        self.assertEqual(response.status_code, 400)
+        detail = response.json()["detail"]
+        self.assertIn("stable-fast-3d", detail)
+        self.assertIn("無効", detail)
+        self.assertNotIn("--allow-disabled", detail)
 
     def test_logs_endpoint(self) -> None:
         response = self.client.get("/api/logs")

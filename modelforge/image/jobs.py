@@ -64,11 +64,17 @@ class JobScheduler:
         job = self.db.get_job(job_id)
         if job is None:
             raise JobError(f"ジョブが見つかりません: {job_id}")
+        # 完了済みジョブの状態はキャンセルで塗り替えない。
+        if job["status"] in {"completed", "failed", "cancelled"}:
+            return job
+        already = bool(self._cancel_flags.get(job_id)) or job["status"] == "cancelling"
         self._cancel_flags[job_id] = True
         task = self._tasks.get(job_id)
-        if task and not task.done():
+        # 初回だけ割り込み、再送ではタスクを重ねて止めない。
+        if not already and task and not task.done():
             task.cancel()
-        self.db.update_job(job_id, status="cancelled")
+        if job["status"] not in {"completed", "failed"}:
+            self.db.update_job(job_id, status="cancelling")
         return self.db.get_job(job_id) or job
 
     def is_cancelled(self, job_id: str) -> bool:

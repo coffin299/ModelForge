@@ -33,6 +33,8 @@ class ForgeImageProvider(ImageGenerationProvider):
         self.api_key = api_key
         # このプロセスが実際にロードを試みたかどうか。
         self._was_loaded = False
+        # txt2img 直前の CUDA 使用量。失敗後のロード判定に使う。
+        self._cuda_used_before: float | None = None
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -135,9 +137,17 @@ class ForgeImageProvider(ImageGenerationProvider):
             override["sd_vae"] = request["vae"]
         if override:
             payload["override_settings"] = override
+        # 失敗後にロード有無を比べるため、生成前の使用量を残す。
+        self._cuda_used_before = await asyncio.to_thread(self._cuda_used_mb)
         # 同期 HTTP でイベントループを止めない。
-        data = await asyncio.to_thread(self._post, "/sdapi/v1/txt2img", payload)
-        # POST が通った時点で Checkpoint が載ったとみなす。失敗時は未ロードのまま。
+        try:
+            data = await asyncio.to_thread(self._post, "/sdapi/v1/txt2img", payload)
+        except ProviderError as exc:
+            # Checkpoint ロード後の OOM などは未ロードと区別する。
+            if await asyncio.to_thread(self._probe_loaded_after_failure, str(exc)):
+                self._was_loaded = True
+            raise
+        # POST が通った時点で Checkpoint が載ったとみなす。
         self._was_loaded = True
         images = data.get("images") or []
         if not images:
@@ -230,3 +240,43 @@ class ForgeImageProvider(ImageGenerationProvider):
                 "ejected": False,
                 "warning": str(exc),
             }
+
+    def _cuda_used_mb(self) -> float | None:
+        """Forge memory API から CUDA 使用量を読む。取れなければ None。"""
+        try:
+            memory = self._get("/sdapi/v1/memory")
+        except ProviderError:
+            return None
+        if not isinstance(memory, dict):
+            return None
+        cuda = memory.get("cuda") or {}
+        system = cuda.get("system") or cuda
+        used = system.get("used")
+        # 数値が無ければ比較しない。
+        if isinstance(used, (int, float)):
+            return float(used)
+        return None
+
+    def _probe_loaded_after_failure(self, detail: str) -> bool:
+        """生成失敗後に Checkpoint が載った痕跡があるかを見る。"""
+        text = detail.lower()
+        # ロード後の OOM など、常駐を示す失敗だけを拾う。
+        if any(token in text for token in ("out of memory", "cuda", "cudnn", "oom")):
+            return True
+        used = self._cuda_used_mb()
+        # 生成前より十分増えていればロード済みとみなす。
+        if (
+            used is not None
+            and self._cuda_used_before is not None
+            and used > self._cuda_used_before + (64 * 1024 * 1024)
+        ):
+            return True
+        try:
+            progress = self._get("/sdapi/v1/progress")
+        except ProviderError:
+            return False
+        if not isinstance(progress, dict):
+            return False
+        state = progress.get("state") or {}
+        # ジョブが始まっていれば、少なくともロード処理には入っている。
+        return bool(state.get("job") or progress.get("progress"))

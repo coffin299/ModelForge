@@ -54,6 +54,12 @@ class ModelResidencyController:
         # 直前に finish した役割と Provider。二重 finish を冪等にする。
         self._last_finish_key: tuple[str, int | None] | None = None
         self._last_finish_result: dict[str, Any] | None = None
+        # prepare ごとに増やし、遅れた finish が次ジョブのロックを返さないようにする。
+        self._finish_serial = 0
+        # ずれた二重 finish を直列化する。
+        self._finish_gate = asyncio.Lock()
+        # halt 時点の使用量。手動 eject 回復時の再検証に使う。
+        self._halt_used_mb: int | None = None
 
     def register_backend(self, role: str, factory: Any) -> None:
         """記録が無い場合でも eject できるバックエンドを登録する。"""
@@ -175,6 +181,8 @@ class ModelResidencyController:
                     )
             # この prepare に対応する finish を待つ。
             self._finish_pending = True
+            # 前回 finish の遅延完了と区別する。
+            self._finish_serial += 1
             # bind 前の隙間で旧 finish がロックを奪わないよう仮トークンを置く。
             self._owner_token = f"pending-{uuid4().hex}"
             return snapshot
@@ -194,55 +202,73 @@ class ModelResidencyController:
         owner_token: str | None = None,
     ) -> dict[str, Any] | None:
         """使用後にモデルを eject する。所有者以外は呼ばない。"""
-        # 所有者がいる場合、非所有者の finish は拒否する。
-        if self._owner_token is not None and owner_token != self._owner_token:
-            raise GpuError("GPU 所有者トークンが一致しません。")
         finish_key = (role, None if provider is None else id(provider))
-        # 同じ Provider への直後の二重 finish は再 unload しない。
-        if (
-            not self._finish_pending
-            and self._last_finish_key == finish_key
-            and self._last_finish_result is not None
-        ):
-            return dict(self._last_finish_result)
-        # 対応する prepare が無い finish は unload だけ行い、ロックは触らない。
-        pending = self._finish_pending
-        # この finish がロックを返してよいかを先に決める。
-        owns_lock = pending and self._lock.locked() and (
-            self._owner_token is None or owner_token == self._owner_token
-        )
-        try:
-            # 明示 Provider が無ければ記録済みを使う。
-            target = provider if provider is not None else self._residents.get(role)
-            result = None
-            should_eject = (
-                self._job_eject_after_use
-                if eject_after_use is None
-                else bool(eject_after_use)
+        finish_serial = self._finish_serial
+        finish_owner = self._owner_token
+        # ずれた二重 finish が同時に unload / 解放しないよう直列化する。
+        async with self._finish_gate:
+            # 次ジョブ開始後の遅延 finish は常駐もロックも触らない。
+            if self._finish_serial != finish_serial:
+                if (
+                    not self._finish_pending
+                    and self._last_finish_key == finish_key
+                    and self._last_finish_result is not None
+                ):
+                    return dict(self._last_finish_result)
+                raise GpuError("遅延した finish は次ジョブのロックを返しません。")
+            # 所有者がいる場合、非所有者の finish は拒否する。
+            if self._owner_token is not None and owner_token != self._owner_token:
+                raise GpuError("GPU 所有者トークンが一致しません。")
+            # 同じ Provider への直後の二重 finish は再 unload しない。
+            if (
+                not self._finish_pending
+                and self._last_finish_key == finish_key
+                and self._last_finish_result is not None
+            ):
+                return dict(self._last_finish_result)
+            # 対応する prepare が無い finish は unload だけ行い、ロックは触らない。
+            pending = self._finish_pending
+            # この finish がロックを返してよいかを先に決める。
+            owns_lock = pending and self._lock.locked() and (
+                self._owner_token is None or owner_token == self._owner_token
             )
-            if should_eject is None:
-                should_eject = self.eject_after_use
-            # 低 VRAM 方針では使い終わったモデルを残さない。
-            if should_eject and target is not None:
-                # unload して記録から外す。失敗時は例外になる。
-                result = await self._unload(role, target)
-                result["snapshot"] = self.gpu.snapshot().__dict__
-            elif target is not None:
-                # eject しない場合は次工程まで常駐として残す。
-                self.remember(role, target)
-            # 直後の二重 finish が同じ結果を返せるよう残す。
-            self._last_finish_key = finish_key
-            self._last_finish_result = None if result is None else dict(result)
-            return result
-        finally:
-            # このジョブの所有者だけが方針とロックを戻す。
-            if owns_lock:
-                self._job_eject_after_use = None
-                self._owner_token = None
-                self._finish_pending = False
-                # prepare で取ったロックをここで返す。
-                if self._lock.locked():
-                    self._lock.release()
+            try:
+                # 明示 Provider が無ければ記録済みを使う。
+                target = provider if provider is not None else self._residents.get(role)
+                result = None
+                should_eject = (
+                    self._job_eject_after_use
+                    if eject_after_use is None
+                    else bool(eject_after_use)
+                )
+                if should_eject is None:
+                    should_eject = self.eject_after_use
+                # 低 VRAM 方針では使い終わったモデルを残さない。
+                if should_eject and target is not None:
+                    # unload して記録から外す。失敗時は例外になる。
+                    result = await self._unload(role, target)
+                    result["snapshot"] = self.gpu.snapshot().__dict__
+                elif target is not None:
+                    # eject しない場合は次工程まで常駐として残す。
+                    self.remember(role, target)
+                # 直後の二重 finish が同じ結果を返せるよう残す。
+                self._last_finish_key = finish_key
+                self._last_finish_result = None if result is None else dict(result)
+                return result
+            finally:
+                # このジョブの所有者だけが方針とロックを戻す。
+                if (
+                    owns_lock
+                    and self._finish_pending
+                    and self._finish_serial == finish_serial
+                    and self._owner_token == finish_owner
+                ):
+                    self._job_eject_after_use = None
+                    self._owner_token = None
+                    self._finish_pending = False
+                    # prepare で取ったロックをここで返す。
+                    if self._lock.locked():
+                        self._lock.release()
 
     async def eject_except(self, keep_role: str) -> list[dict[str, Any]]:
         """指定役割以外を eject する。"""
@@ -292,10 +318,15 @@ class ModelResidencyController:
             # 手動 eject の後も空き容量の反映を待つ。
             await self._settle()
             failed = [item for item in events if not item.get("ejected")]
+            # 手動回復でも VRAM が戻ったかを再確認する。
+            if not failed and not self._recovery_vram_ok(events):
+                failed = [{"ejected": False, "warning": "手動 eject 後も VRAM 解放を確認できません。"}]
+                self._halt(failed[0]["warning"])
             # すべて成功したときだけ停止状態を解除する。
             if not failed:
                 self._halted = False
                 self._halt_reason = None
+                self._halt_used_mb = None
             return events
         finally:
             if acquired_here and self._lock.locked():
@@ -447,10 +478,40 @@ class ModelResidencyController:
         self._residents[role] = provider
         self._ejected_roles.discard(role)
 
+    def _recovery_vram_ok(self, events: list[dict[str, Any]]) -> bool:
+        """手動 eject 後に、halt 時点より使用量が下がったかを見る。"""
+        snapshot = self.gpu.snapshot()
+        # 実測できない環境では、unload 成功申告を回復条件にする。
+        if not snapshot.available or snapshot.used_mb is None:
+            return True
+        if self._halt_used_mb is None:
+            return True
+        # 使用量が下がっていれば回復してよい。
+        if snapshot.used_mb < self._halt_used_mb:
+            return True
+        # Mock / 未検証だけの成功は、実測できない場合と同じ扱いにする。
+        if events and all(
+            str(item.get("provider_id") or "") in {"mock", "cloud"}
+            or item.get("not_loaded") is True
+            or item.get("vram_check") in {
+                "unverified",
+                "not_loaded",
+                "worker_exited_unverified",
+            }
+            for item in events
+        ):
+            return True
+        # 使用量が戻っていない実 GPU では回復扱いにしない。
+        return False
+
     def _halt(self, reason: str) -> None:
         """Eject 失敗後の新規ロードを止める。"""
         self._halted = True
         self._halt_reason = reason
+        used = self.gpu.snapshot().used_mb
+        # 回復時の比較用に、止めた時点の使用量を残す。
+        if used is not None:
+            self._halt_used_mb = used
 
     async def _settle(self) -> None:
         """VRAM 解放の反映待ち。テストでは 0 にできる。"""

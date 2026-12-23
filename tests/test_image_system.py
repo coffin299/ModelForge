@@ -230,7 +230,8 @@ class ImageFlowTests(unittest.TestCase):
         self.assertEqual(job["status"], "completed")
         self.assertTrue(job["output_lora_id"])
         cancelled = manager.cancel(job["job_id"])
-        self.assertEqual(cancelled["status"], "cancelled")
+        # 完了済み学習を cancelled で塗り替えない。
+        self.assertEqual(cancelled["status"], "completed")
 
 
 class ApiTests(unittest.TestCase):
@@ -253,6 +254,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(job.status_code, 200)
         cancelled = self.client.post(f"/api/image/jobs/{job_id}/cancel")
         self.assertEqual(cancelled.status_code, 200)
+        # 完了済みジョブの状態はキャンセルで塗り替えない。
+        self.assertEqual(cancelled.json()["status"], "completed")
 
     def test_enhance_mock(self) -> None:
         response = self.client.post(

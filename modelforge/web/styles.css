@@ -95,12 +95,6 @@ button, input, select, textarea {
   font-weight: 600;
 }
 
-.userbox {
-  min-width: 120px;
-  text-align: right;
-  color: var(--muted);
-}
-
 .workspace {
   display: grid;
   grid-template-columns: 196px minmax(0, 1fr);
@@ -171,6 +165,36 @@ button, input, select, textarea {
   height: 100%;
   background: var(--ok);
   width: 0;
+  transition: width 0.2s ease;
+}
+
+.progress-block {
+  display: grid;
+  gap: 6px;
+}
+
+.progress-block .bar {
+  height: 10px;
+  margin: 0;
+}
+
+.progress-block .bar > span {
+  background: var(--accent);
+}
+
+.progress-block.is-indeterminate .bar > span {
+  width: 35% !important;
+  animation: progress-slide 1.2s ease-in-out infinite;
+}
+
+.progress-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+@keyframes progress-slide {
+  0% { transform: translateX(-120%); }
+  100% { transform: translateX(320%); }
 }
 
 .content {

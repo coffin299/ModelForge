@@ -77,6 +77,24 @@ class HttpDownloadTests(unittest.TestCase):
             )
             verify_file(destination, spec)
 
+    def test_download_reports_progress(self) -> None:
+        """取得中のバイト進捗がコールバックへ届く。"""
+        events: list[dict] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / "fixture.bin"
+            download_http(
+                self.url,
+                destination,
+                timeout_seconds=5,
+                retries=2,
+                partial_suffix=".part",
+                on_progress=events.append,
+            )
+        self.assertTrue(events)
+        self.assertEqual(events[-1]["downloaded_bytes"], len(_PAYLOAD))
+        self.assertEqual(events[-1]["total_bytes"], len(_PAYLOAD))
+        self.assertEqual(events[-1]["file_ratio"], 1.0)
+
     def test_resume_partial_file(self) -> None:
         """途中ファイルがあれば Range で再開できる。"""
         with tempfile.TemporaryDirectory() as tmp:

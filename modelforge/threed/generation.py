@@ -58,6 +58,10 @@ class ThreeDGenerationManager:
         self._cancel_flags: dict[str, bool] = {}
         self._active_provider = None
         self._active_job_id = None
+        # 後始末中のジョブ。二重キャンセルで finally を中断させない。
+        self._cleanup_jobs: set[str] = set()
+        # 実行中 3D タスク。キャンセルの冪等化に使う。
+        self._tasks: dict[str, asyncio.Task[Any]] = {}
         # 共有されていなければ、この Manager 専用の常駐制御を作る。
         self.residency = residency or ModelResidencyController(
             gpu,
@@ -125,6 +129,11 @@ class ThreeDGenerationManager:
         request = json.loads(job["input_json"])
         self._update(job_id, status="preprocessing", progress=0.1, started=True)
         workers_stopped = True
+        # 3D 実行タスクを覚え、二重キャンセルでも後始末を守る。
+        current_task = asyncio.current_task()
+        previous_task = self._tasks.get(job_id)
+        if current_task is not None:
+            self._tasks[job_id] = current_task
         try:
             prepared = self._prepare_inputs(job, request)
             self._raise_if_cancelled(job_id)
@@ -181,29 +190,14 @@ class ThreeDGenerationManager:
                 # Worker 終了前に使用量ピークを残す。既に落ちていても直前値を使う。
                 self.residency.note_usage("threed")
             finally:
-                # Worker 死亡前にロックを返さない。
-                workers_stopped = await asyncio.to_thread(wait_for_workers)
-                finish_token = owner or self.residency._owner_token
-                # Worker 終了後に常駐記録を外し、次モデル用に VRAM を空ける。
+                # 二重キャンセルでも finish とロック解放を最後まで走らせる。
+                self._cleanup_jobs.add(job_id)
                 try:
-                    if not workers_stopped:
-                        self.residency._halt(
-                            "Worker が停止していないため Scheduler を止めます。"
-                        )
-                    eject_event = await self.residency.finish(
-                        "threed",
-                        provider,
-                        owner_token=finish_token,
+                    eject_event, workers_stopped = await asyncio.shield(
+                        self._cleanup_after_generate(job_id, provider, owner)
                     )
                 finally:
-                    if owner and workers_stopped:
-                        self.gpu.release("threed", owner)
-                    self._active_provider = None
-                    self._active_job_id = None
-                if not workers_stopped:
-                    raise ProviderError(
-                        "Worker が停止していないため GPU ロックを解放しません。"
-                    )
+                    self._cleanup_jobs.discard(job_id)
             self._raise_if_cancelled(job_id)
             self._update(job_id, status="validating", progress=0.8)
             artifact_ids = self._register_outputs(job, result, output_dir)
@@ -224,24 +218,81 @@ class ThreeDGenerationManager:
                 "event": eject_event,
             }
             return payload
+        except asyncio.CancelledError:
+            # タスク割り込みでも失敗扱いにせず、キャンセルとして残す。
+            self._cancel_flags[job_id] = True
+            status = "cancelled" if workers_stopped else "cancelling"
+            current = self.get_job(job_id)
+            if current.get("status") not in {"completed", "failed", "cancelled"}:
+                self._update(
+                    job_id,
+                    status=status,
+                    error_message="3D 生成はキャンセルされました。",
+                    completed=workers_stopped,
+                )
+            raise
         except Exception as exc:
             if self._cancel_flags.get(job_id):
                 # Worker が残っている間は cancelled と確定しない。
                 status = "cancelled" if workers_stopped else "cancelling"
-                self._update(
-                    job_id,
-                    status=status,
-                    error_message=str(exc),
-                    completed=workers_stopped,
-                )
+                current = self.get_job(job_id)
+                if current.get("status") not in {"completed", "failed"}:
+                    self._update(
+                        job_id,
+                        status=status,
+                        error_message=str(exc),
+                        completed=workers_stopped,
+                    )
             else:
-                self._update(
-                    job_id,
-                    status="failed",
-                    error_message=str(exc),
-                    completed=True,
-                )
+                current = self.get_job(job_id)
+                if current.get("status") not in {"completed", "cancelled"}:
+                    self._update(
+                        job_id,
+                        status="failed",
+                        error_message=str(exc),
+                        completed=True,
+                    )
             raise
+        finally:
+            # この実行が登録したタスクだけ外す。
+            if current_task is not None and self._tasks.get(job_id) is current_task:
+                if previous_task is not None and previous_task is not current_task:
+                    self._tasks[job_id] = previous_task
+                else:
+                    self._tasks.pop(job_id, None)
+
+    async def _cleanup_after_generate(
+        self,
+        job_id: str,
+        provider: Any,
+        owner: str | None,
+    ) -> tuple[dict[str, Any] | None, bool]:
+        """Worker 停止を待ってから eject し、GPU ロックを返す。"""
+        # Worker 死亡前にロックを返さない。
+        workers_stopped = await asyncio.to_thread(wait_for_workers)
+        finish_token = owner or self.residency._owner_token
+        eject_event = None
+        # Worker 終了後に常駐記録を外し、次モデル用に VRAM を空ける。
+        try:
+            if not workers_stopped:
+                self.residency._halt(
+                    "Worker が停止していないため Scheduler を止めます。"
+                )
+            eject_event = await self.residency.finish(
+                "threed",
+                provider,
+                owner_token=finish_token,
+            )
+        finally:
+            if owner and workers_stopped:
+                self.gpu.release("threed", owner)
+            self._active_provider = None
+            self._active_job_id = None
+        if not workers_stopped:
+            raise ProviderError(
+                "Worker が停止していないため GPU ロックを解放しません。"
+            )
+        return eject_event, workers_stopped
 
     def retry(self, job_id: str) -> dict[str, Any]:
         """元の入力とパラメータで新しいジョブを作る。"""
@@ -265,6 +316,10 @@ class ThreeDGenerationManager:
     async def cancel_active(self, job_id: str) -> dict[str, Any]:
         """キャンセルフラグを立て、実行中 Provider にも停止を依頼する。"""
         cancelled = self.cancel(job_id)
+        # 完了済みなら Provider 停止も状態更新もしない。
+        if cancelled.get("status") in {"completed", "failed", "cancelled"} and job_id not in self._cleanup_jobs:
+            cancelled["stopped"] = True
+            return cancelled
         provider = self._active_provider
         stopped = False
         if provider is not None and self._active_job_id == job_id:

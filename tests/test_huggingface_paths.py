@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from modelforge.download.huggingface import local_dir_for
+from modelforge.download.huggingface import format_hf_download_error, local_dir_for
 
 
 class HuggingFacePathTests(unittest.TestCase):
@@ -18,6 +18,19 @@ class HuggingFacePathTests(unittest.TestCase):
             "hunyuan3d-dit-v2-mv/config.yaml",
         )
         self.assertEqual(local_dir, Path("models/hunyuan3d-2mv"))
+
+    def test_gated_error_asks_for_hf_token(self) -> None:
+        message = format_hf_download_error(
+            "stabilityai/stable-fast-3d",
+            "config.yaml",
+            RuntimeError("401 Client Error: gated repo"),
+            gated=True,
+            authentication_required=True,
+        )
+        self.assertIn("stabilityai/stable-fast-3d/config.yaml", message)
+        self.assertIn("HF_TOKEN", message)
+        self.assertIn("利用条件に同意", message)
+        self.assertIn("401 Client Error: gated repo", message)
 
 
 if __name__ == "__main__":

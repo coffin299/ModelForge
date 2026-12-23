@@ -5,7 +5,10 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+from tqdm import tqdm
+
 from modelforge.auth import get_hf_token
+from modelforge.download.progress import ProgressCallback, emit_progress, ratio
 from modelforge.errors import DownloadError
 
 
@@ -26,6 +29,9 @@ def download_huggingface_file(
     destination: Path,
     cache_dir: Path,
     resumable: bool,
+    on_progress: ProgressCallback | None = None,
+    gated: bool = False,
+    authentication_required: bool = False,
 ) -> Path:
     """公式ライブラリで 1 ファイルを取得し、指定保存先へ置く。"""
     try:
@@ -39,6 +45,7 @@ def download_huggingface_file(
     cache_dir.mkdir(parents=True, exist_ok=True)
     token = get_hf_token()
     local_dir = local_dir_for(destination, filename)
+    tqdm_class = _progress_tqdm(destination.name, on_progress)
 
     try:
         # local_dir 配下へ Hub と同じ相対パスで配置する。
@@ -50,10 +57,17 @@ def download_huggingface_file(
             local_dir=str(local_dir),
             token=token,
             force_download=not resumable,
+            tqdm_class=tqdm_class,
         )
     except Exception as exc:  # noqa: BLE001 - 取得失敗を共通例外へ包む
         raise DownloadError(
-            f"Hugging Face からの取得に失敗しました: {repository}/{filename}"
+            format_hf_download_error(
+                repository,
+                filename,
+                exc,
+                gated=gated,
+                authentication_required=authentication_required,
+            )
         ) from exc
 
     downloaded_path = Path(downloaded)
@@ -61,4 +75,83 @@ def download_huggingface_file(
     if downloaded_path.resolve() != destination.resolve():
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(downloaded_path, destination)
+    size = destination.stat().st_size if destination.is_file() else None
+    # 完了時点のサイズを 100% として通知する。
+    emit_progress(
+        on_progress,
+        filename=destination.name,
+        downloaded_bytes=size,
+        total_bytes=size,
+        file_ratio=1.0 if size else None,
+    )
     return destination
+
+
+def format_hf_download_error(
+    repository: str,
+    filename: str,
+    exc: Exception,
+    *,
+    gated: bool = False,
+    authentication_required: bool = False,
+) -> str:
+    """Hub 取得失敗を、次に取る操作が分かる文へ整える。"""
+    detail = _safe_error_detail(exc)
+    lowered = detail.lower()
+    needs_auth = gated or authentication_required
+    # 権限不足や gated は、利用条件同意とトークン設定を案内する。
+    if needs_auth or _looks_like_auth_error(lowered):
+        return (
+            f"Hugging Face からの取得に失敗しました: {repository}/{filename}。"
+            f" https://huggingface.co/{repository} で利用条件に同意し、"
+            " HF_TOKEN または HUGGINGFACE_HUB_TOKEN を設定してください。"
+            f" 詳細: {detail}"
+        )
+    return (
+        f"Hugging Face からの取得に失敗しました: {repository}/{filename}。"
+        f" 詳細: {detail}"
+    )
+
+
+def _looks_like_auth_error(lowered: str) -> bool:
+    """認証不足らしい文言かを判定する。"""
+    markers = (
+        "gated",
+        "401",
+        "403",
+        "unauthorized",
+        "forbidden",
+        "authentication",
+        "access to model",
+        "restricted",
+    )
+    return any(marker in lowered for marker in markers)
+
+
+def _safe_error_detail(exc: Exception) -> str:
+    """例外文からトークン値を除いて返す。"""
+    detail = str(exc).strip() or exc.__class__.__name__
+    token = get_hf_token()
+    # 環境変数の値が例外へ混ざっていれば伏せる。
+    if token:
+        detail = detail.replace(token, "<redacted>")
+    return detail
+
+
+def _progress_tqdm(filename: str, on_progress: ProgressCallback | None) -> type[tqdm]:
+    """Hub 取得の tqdm 更新を UI コールバックへ転送する。"""
+
+    class _HubProgress(tqdm):
+        def update(self, n: float | None = 1) -> bool | None:
+            # 端末向けの進捗はそのまま残す。
+            result = super().update(n)
+            emit_progress(
+                on_progress,
+                filename=filename,
+                downloaded_bytes=int(self.n or 0),
+                total_bytes=int(self.total) if self.total else None,
+                file_ratio=ratio(int(self.n or 0), int(self.total) if self.total else None),
+            )
+            return result
+
+    return _HubProgress

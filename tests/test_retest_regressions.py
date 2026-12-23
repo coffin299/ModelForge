@@ -500,6 +500,8 @@ class RetestPathTests(unittest.TestCase):
         self.assertEqual(status, "completed")
         cancelled = client.post(f"/api/image/jobs/{job_id}/cancel")
         self.assertEqual(cancelled.status_code, 200)
+        # 完了済みジョブの状態はキャンセルで塗り替えない。
+        self.assertEqual(cancelled.json()["status"], "completed")
 
 
 class LatestGpuRetestTests(unittest.TestCase):

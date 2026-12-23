@@ -22,6 +22,7 @@ from modelforge.download.manager import download_model
 from modelforge.errors import ModelForgeError
 from modelforge.license_gate import DownloadConsent, ensure_download_allowed
 from modelforge.registry import get_model, load_registry
+from modelforge.env_settings import public_env_status, save_env_settings
 from modelforge.setup_state import load_setup, registry_payload, save_setup
 from modelforge.gpu.manager import GpuResourceManager
 from modelforge.gpu.residency import ModelResidencyController
@@ -180,6 +181,11 @@ class SetupCompleteRequest(BaseModel):
     skipped_download: bool = False
 
 
+class EnvSettingsRequest(BaseModel):
+    values: dict[str, str] = Field(default_factory=dict)
+    clear: list[str] = Field(default_factory=list)
+
+
 def create_app() -> FastAPI:
     """設定を読み、API と UI を組み立てる。"""
     config = load_config()
@@ -242,8 +248,9 @@ def create_app() -> FastAPI:
         if model_path:
             # ファイル名からモデル名を取り、サーバ側の識別に使う。
             model_name = Path(model_path).stem or model_name
+        live_url = os.environ.get("MODELFORGE_LLM_BASE_URL", "").strip()
         return LlamaCppPromptProvider(
-            config.image.llm_base_url,
+            live_url or config.image.llm_base_url,
             model_name,
             timeout_seconds=config.image.llm_timeout_seconds,
             model_path=model_path,
@@ -273,7 +280,10 @@ def create_app() -> FastAPI:
         index_path = web_dir / "index.html"
         if not index_path.is_file():
             return {"name": "ModelForge", "ui": False}
-        return FileResponse(index_path)
+        return FileResponse(
+            index_path,
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/image/providers")
     async def list_providers():
@@ -390,6 +400,8 @@ def create_app() -> FastAPI:
 
     @app.post("/api/image/jobs/{job_id}/cancel")
     async def cancel_job(job_id: str):
+        if db.get_job(job_id) is None:
+            raise HTTPException(status_code=404, detail="job not found")
         return await generation.cancel_active(job_id)
 
     @app.get("/api/image/results")
@@ -641,14 +653,18 @@ def create_app() -> FastAPI:
                 # 失敗状態は TrainingManager 側で記録する。
                 pass
             finally:
-                try:
-                    await residency.finish(
-                        "training",
-                        owner_token=owner or residency._owner_token,
-                    )
-                finally:
-                    if owner:
-                        gpu.release("training", owner)
+                # キャンセル再送でも finish とロック解放を中断しない。
+                async def _cleanup_training() -> None:
+                    try:
+                        await residency.finish(
+                            "training",
+                            owner_token=owner or residency._owner_token,
+                        )
+                    finally:
+                        if owner:
+                            gpu.release("training", owner)
+
+                await asyncio.shield(_cleanup_training())
 
         background_tasks.add_task(_run)
         return job
@@ -841,12 +857,22 @@ def create_app() -> FastAPI:
         state = load_setup(config)
         models = registry_payload(config)
         missing = [item["id"] for item in models if not item["ready"]]
+        env_status = public_env_status(config)
         return {
             "first_launch": not state["completed"],
             "setup": state,
             "models": models,
             "missing_models": missing,
+            "hf_token_set": env_status["hf_token_set"],
         }
+
+    @app.get("/api/env")
+    async def get_env_settings():
+        return public_env_status(config)
+
+    @app.put("/api/env")
+    async def put_env_settings(body: EnvSettingsRequest):
+        return save_env_settings(config, body.values, body.clear)
 
     @app.post("/api/setup/complete")
     async def setup_complete(body: SetupCompleteRequest):
@@ -877,7 +903,27 @@ def create_app() -> FastAPI:
             "status": "queued",
             "error": None,
             "files": [],
+            "progress": 0.0,
+            "filename": None,
+            "file_index": 0,
+            "file_count": 0,
+            "downloaded_bytes": 0,
+            "total_bytes": None,
         }
+
+        def _on_progress(payload: dict[str, Any]) -> None:
+            # 取得スレッドから画面用の進捗だけを上書きする。
+            job = download_jobs[job_id]
+            for key in (
+                "progress",
+                "filename",
+                "file_index",
+                "file_count",
+                "downloaded_bytes",
+                "total_bytes",
+            ):
+                if key in payload and payload[key] is not None:
+                    job[key] = payload[key]
 
         async def _run() -> None:
             download_jobs[job_id]["status"] = "running"
@@ -892,8 +938,10 @@ def create_app() -> FastAPI:
                     ),
                     variant_id=body.variant,
                     force=body.force,
+                    on_progress=_on_progress,
                 )
                 download_jobs[job_id]["status"] = "completed"
+                download_jobs[job_id]["progress"] = 1.0
                 download_jobs[job_id]["files"] = [
                     {"path": str(item.path), "skipped": item.skipped}
                     for item in result.files

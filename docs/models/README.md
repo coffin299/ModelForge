@@ -37,7 +37,7 @@ py -3.11 -m modelforge info hunyuan3d-2mv
 py -3.11 -m modelforge download hunyuan3d-2mv --accept-license --allow-disabled
 ```
 
-認証が必要なモデルでは、環境変数 `HF_TOKEN` または `HUGGINGFACE_HUB_TOKEN` を使います。トークンをソースや registry に書かないでください。
+認証が必要なモデルでは、環境変数 `HF_TOKEN` または `HUGGINGFACE_HUB_TOKEN` を使います。初回起動画面と設定画面から GUI 保存できます。トークンをソースや registry に書かないでください。
 
 ### 注意事項
 
@@ -63,6 +63,8 @@ py -3.11 -m modelforge download hunyuan3d-2mv --accept-license --allow-disabled
   - https://stability.ai/license
   - 年商 100 万米ドル以上の商用利用は Enterprise License が必要
   - Hugging Face 上で gated
+  - 取得前に https://huggingface.co/stabilityai/stable-fast-3d で利用条件へ同意する
+  - `HF_TOKEN` または `HUGGINGFACE_HUB_TOKEN` を設定する
 
 ```bat
 py -3.11 -m modelforge info stable-fast-3d

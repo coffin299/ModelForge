@@ -44,17 +44,17 @@ def ensure_download_allowed(model: ModelEntry, consent: DownloadConsent) -> None
     if not model.enabled and not consent.allow_disabled:
         raise LicenseGateError(
             f"モデル {model.id} は無効です。"
-            " 取得するには --allow-disabled が必要です。"
+            " 取得を許可してから再度実行してください。"
         )
     # ライセンス上の確認が必要な場合は同意フラグを必須にする。
     if license_requires_explicit_accept(model) and not consent.accept_license:
         raise LicenseGateError(
             f"モデル {model.id} はライセンス確認が必要です。"
-            " 取得するには --accept-license が必要です。"
+            " 表示されたライセンス条件へ同意してから取得してください。"
         )
     # gated モデルは利用規約同意と権限確認を先に済ませる必要がある。
     if model.download.gated and not consent.accept_license:
         raise LicenseGateError(
             f"モデル {model.id} は gated です。"
-            " 利用規約への同意後に --accept-license を付けてください。"
+            " Hugging Face 上の利用条件へ同意し、画面のライセンス確認にも同意してください。"
         )

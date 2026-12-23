@@ -40,6 +40,13 @@ class LicenseGateTests(unittest.TestCase):
             DownloadConsent(accept_license=True, allow_disabled=True),
         )
 
+    def test_disabled_message_does_not_use_cli_flag(self) -> None:
+        """画面にも出る拒否理由へ CLI フラグ名を混ぜない。"""
+        with self.assertRaises(LicenseGateError) as raised:
+            ensure_download_allowed(self.model, DownloadConsent())
+        self.assertNotIn("--allow-disabled", str(raised.exception))
+        self.assertIn("取得を許可", str(raised.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,6 +8,7 @@ from pathlib import Path
 import requests
 from tqdm import tqdm
 
+from modelforge.download.progress import ProgressCallback, emit_progress, ratio
 from modelforge.errors import DownloadError
 
 # 進捗表示と再開判定に使う読み込み単位。
@@ -22,6 +23,7 @@ def download_http(
     retries: int,
     partial_suffix: str,
     headers: dict[str, str] | None = None,
+    on_progress: ProgressCallback | None = None,
 ) -> Path:
     """URL から destination へストリーミング保存する。"""
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -37,6 +39,7 @@ def download_http(
                 partial_path=partial_path,
                 timeout_seconds=timeout_seconds,
                 headers=headers or {},
+                on_progress=on_progress,
             )
             return destination
         except (OSError, requests.RequestException, DownloadError) as exc:
@@ -54,6 +57,7 @@ def _download_once(
     partial_path: Path,
     timeout_seconds: int,
     headers: dict[str, str],
+    on_progress: ProgressCallback | None = None,
 ) -> None:
     """1 回分の取得。途中ファイルがあれば Range で再開する。"""
     request_headers = dict(headers)
@@ -84,6 +88,15 @@ def _download_once(
 
         total = _content_total(response, existing)
         mode = "ab" if existing > 0 else "wb"
+        downloaded = existing
+        # 開始時点の再開位置も UI へ渡す。
+        emit_progress(
+            on_progress,
+            filename=destination.name,
+            downloaded_bytes=downloaded,
+            total_bytes=total,
+            file_ratio=ratio(downloaded, total),
+        )
         with partial_path.open(mode) as handle:
             with tqdm(
                 total=total,
@@ -98,6 +111,15 @@ def _download_once(
                         continue
                     handle.write(chunk)
                     progress.update(len(chunk))
+                    downloaded += len(chunk)
+                    # 画面側がポーリングできるよう、チャンクごとに進捗を渡す。
+                    emit_progress(
+                        on_progress,
+                        filename=destination.name,
+                        downloaded_bytes=downloaded,
+                        total_bytes=total,
+                        file_ratio=ratio(downloaded, total),
+                    )
 
     # 完了した一時ファイルを本番名へ置き換える。
     partial_path.replace(destination)

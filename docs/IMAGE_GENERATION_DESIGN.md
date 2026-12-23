@@ -125,6 +125,7 @@ Forge は `/sdapi/v1/unload-checkpoint`、ComfyUI は `/free` を使う。llama.
 13. Forge は txt2img 成功後にだけロード済みとし、生成失敗では Scheduler を止めない。本当にロード済みで解放未確認なら停止する
 14. 3D の status 確認は `to_thread` で行い、キャンセル済みなら生成しない。止まっていないときは `cancelled` と申告しない
 15. 画像 / 3D の GPU ロックは Worker 死亡後に解放し、次の prepare でも旧 Worker の死亡を確認する
+16. モデル取得、画像 / 3D 生成、学習の進行状況は GUI のプログレスバーへ出す。取得ジョブはファイル名、容量、全体比率を返す
 
 ## 8. 未検証事項
 
@@ -143,9 +144,9 @@ start.bat
 py -3.11 -m modelforge serve
 ```
 
-`start.bat` と `serve` は Python 3.11 を要求する。`start.bat` は `py -3.11` で `.venv` を用意し、3.11 以外の `.venv` は作り直す。依存パッケージは起動時に `requirements.txt` から入れる。`serve` 自体は仮想環境を作らない。
+`start.bat` と `serve` は Python 3.11 を要求する。`start.bat` は `py -3.11` で `.venv` を用意し、3.11 以外の `.venv` は削除せず退避する。依存が揃っていれば pip を省略する。`serve` 自体は仮想環境を作らない。画像ジョブの二重キャンセルでも finish と GPU ロック解放を最後まで行う。
 
-既定 URL は `http://127.0.0.1:8765`。初期画像生成 Provider は mock。
+既定 URL は `http://127.0.0.1:8765`。初期画像生成 Provider は mock。初回起動では環境設定画面を出し、`HF_TOKEN` などを `.env` へ保存できる。秘密値は API 応答へ含めない。
 
 既定のループバック待ち受けはローカル専用で、トークン未設定の外部公開はしない。`--host 0.0.0.0` などループバック以外で待ち受ける場合は `MODELFORGE_API_TOKEN` が必要。トークン設定時は `/api/` と `/docs` に `Authorization: Bearer` または `X-ModelForge-Token` が必要。比較は定数時間で行う。モデルスキャンは `models` / `loras` / `llm` 配下だけを許可し、解決後にルート外へ出るシンボリックリンクは数えない。`.env*`、`.envrc`、`id_rsa`、`credentials.json` は読み込み拒否する。
 

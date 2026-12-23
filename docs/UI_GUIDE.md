@@ -9,7 +9,7 @@ This guide describes each ModelForge UI item in Japanese and English.
 
 | Item / 項目 | 日本語 | English |
 | --- | --- | --- |
-| start.bat | Windows 用の起動バッチです。Python 3.11 だけを使い、`.venv` が無ければ作成します。`.venv` が 3.11 以外なら作り直し、依存パッケージを入れてから起動します。 | Windows launcher. Requires Python 3.11, creates `.venv` when missing, recreates it when it is not 3.11, installs dependencies, then starts the app. |
+| start.bat | Windows 用の起動バッチです。Python 3.11 だけを使い、`.venv` が無ければ作成します。3.11 以外の既存 `.venv` は削除せず退避します。依存が揃っていれば pip を省略します。 | Windows launcher. Requires Python 3.11, creates `.venv` when missing, renames a non-3.11 `.venv` instead of deleting it, and skips pip when dependencies are already satisfied. |
 
 ## Navigation / 画面移動
 
@@ -21,7 +21,7 @@ This guide describes each ModelForge UI item in Japanese and English.
 | Blender編集 / Blender連携 | 外部 Blender で開き、編集結果を再取り込みます。 | Opens external Blender and reimports edits. |
 | 最終出力 | FBX / GLB を出力します。 | Exports FBX or GLB. |
 | LoRA管理 | LoRA の登録、スキャン、Mock 学習の開始とキャンセルを行います。 | Registers and scans LoRA files, and starts or cancels mock training. |
-| 設定 | GPU、eject、モデルダウンロードを扱います。 | Manages GPU, eject, and model downloads. |
+| 設定 | GPU、eject、環境変数、モデルダウンロードを扱います。 | Manages GPU, eject, environment variables, and model downloads. |
 | ログ | プロンプトとジョブ履歴を表示します。 | Shows prompt and job history. |
 | ヘルプ | 接続方針と制限を表示します。 | Shows connection rules and limits. |
 
@@ -53,13 +53,13 @@ This guide describes each ModelForge UI item in Japanese and English.
 | 解像度 | 生成画像の幅と高さです。 | Generated image width and height. |
 | サンプラー | 画像生成のサンプラーです。 | Image sampler. |
 | ステップ数 | 推論ステップ数です。 | Number of inference steps. |
-| プロンプト強化 / プロンプトを強化 | LLM でプロンプトを拡張します。 | Enhances prompts with the LLM. |
+| プロンプト強化 / プロンプトを強化 | LLM でプロンプトを拡張します。進行中はプログレスバーを表示します。 | Enhances prompts with the LLM. A progress bar is shown while it runs. |
 | Light / Balanced / Creative | 拡張の強さです。 | Enhancement strength. |
 | Danbooru Tags / Natural Language / Hybrid | 最終プロンプトの書き方です。 | Final prompt style. |
 | 追加の指示 | 生成したい内容の説明です。 | Extra instructions for the shot. |
 | ネガティブプロンプトを自動生成 | Negative Prompt を自動で作ります。 | Builds the negative prompt automatically. |
 | ユーザー指定を最優先 | ユーザー入力を Composer で優先します。 | Keeps user-specified text first. |
-| 画像を生成 | ジョブを開始し、完了まで待ちます。 | Starts a job and waits until it finishes. |
+| 画像を生成 | ジョブを開始し、完了まで待ちます。進行状況はプログレスバーで表示します。 | Starts a job and waits until it finishes. Progress is shown on a bar. |
 | 生成をキャンセル | 実行中の画像ジョブを止めます。Worker が残っている間は `cancelling` と表示し、止まったときだけ `cancelled` にします。 | Cancels the running image job. While the worker is still running the status stays `cancelling`, and it becomes `cancelled` only after the worker stops. |
 | 複数視点を生成 | 未開始なら新しいセッションを作ります。承認済みなら同じセッションの次方向を生成します。 | Starts a new session, or generates the next view in the same session after approval. |
 | ビューを承認 | 現在の複数視点結果を承認します。 | Approves the current multi-view result. |
@@ -85,10 +85,15 @@ This guide describes each ModelForge UI item in Japanese and English.
 
 | Item / 項目 | 日本語 | English |
 | --- | --- | --- |
-| モデルダウンロード | 初回起動時、または設定画面から開きます。 | Opens on first launch or from Settings. |
+| 初回の環境設定 | 初回起動時に `HF_TOKEN` など必要な環境変数を入力します。あとから設定画面でも変更できます。 | On first launch, enter needed environment variables such as `HF_TOKEN`. You can change them later in Settings. |
+| HF_TOKEN | gated モデル取得用です。保存後は設定済みとだけ表示し、値は再表示しません。 | Used for gated model downloads. After saving, the UI only shows that it is set. |
+| 環境変数を保存 | 許可したキーだけを `.env` へ書き、同じプロセスへ反映します。 | Writes only allowed keys to `.env` and applies them to the current process. |
+| モデルダウンロード | 環境設定のあと、または設定画面から開きます。 | Opens after first-launch environment setup, or from Settings. |
 | ライセンス同意 | 確認なしでは取得しません。 | Download does not start without license confirmation. |
-| enabled: false の許可 | 仮登録モデルの取得を許可します。 | Allows downloading placeholder registry models. |
+| enabled: false の許可 | 仮登録モデルの取得を許可します。画面のチェックが API へ送られます。 | Allows downloading placeholder registry models. The checkbox is sent to the API. |
+| gated / HF_TOKEN | Stable Fast 3D など gated モデルは、Hugging Face 上の同意と `HF_TOKEN` が必要です。 | Gated models such as Stable Fast 3D need Hugging Face access approval and `HF_TOKEN`. |
 | あとで行う | 初回画面を閉じ、後から手動取得できます。 | Closes the first-launch dialog so you can download later. |
+| ダウンロード進捗 | 取得中のファイル名、容量、全体の進み具合をバーで表示します。 | Shows the current file, size, and overall download progress on a bar. |
 
 ## 3D / Blender
 
@@ -97,7 +102,7 @@ This guide describes each ModelForge UI item in Japanese and English.
 | 3D Provider | Hunyuan3D-2mv は複数視点、Stable Fast 3D は単一画像の補助です。 | Hunyuan3D-2mv is multi-view. Stable Fast 3D is a single-image fallback. |
 | Front / Left / Right / Back | 承認済みの方向別入力画像パスです。 | Approved per-view input image paths. |
 | 入力を準備して検証 | 元画像を残して複製し、不足を警告します。 | Copies inputs without overwriting originals and warns about problems. |
-| 3Dを生成 | ジョブを開始し、完了まで待ちます。完成扱いは承認後です。 | Starts a 3D job and waits until it finishes. Review is still required. |
+| 3Dを生成 | ジョブを開始し、完了まで待ちます。完成扱いは承認後です。進行状況はプログレスバーで表示します。 | Starts a 3D job and waits until it finishes. Review is still required. Progress is shown on a bar. |
 | キャンセル | 実行中の 3D ジョブを止めます。Worker が残っている間は `cancelling` と表示し、止まったときだけ `cancelled` にします。 | Cancels the running 3D job. While the worker is still running the status stays `cancelling`, and it becomes `cancelled` only after the worker stops. |
 | Blender 実行ファイル | 自動検出できない場合の手動指定です。 | Manual Blender path if auto-detection fails. |
 | 編集モデルを再取り込み | 編集結果を版専用ディレクトリへ複製して登録します。原本は残します。Blender が無い環境では `.blend` を常時拒否します。 | Copies the edit into a versioned folder and keeps the original. Without Blender, `.blend` reimport is always rejected. |
@@ -108,5 +113,5 @@ This guide describes each ModelForge UI item in Japanese and English.
 | --- | --- | --- |
 | LoRAを登録 | 指定パスの LoRA を登録します。 | Registers the LoRA at the given path. |
 | フォルダをスキャン | LoRA フォルダを再スキャンします。 | Rescans the LoRA folder. |
-| Mock学習を開始 | 指定画像で mock 学習ジョブを開始します。 | Starts a mock training job from the given image. |
+| Mock学習を開始 | 指定画像で mock 学習ジョブを開始します。進行状況はプログレスバーで表示します。 | Starts a mock training job from the given image. Progress is shown on a bar. |
 | 学習をキャンセル | 実行中の学習ジョブと子プロセスを止めます。 | Cancels the running training job and its child processes. |

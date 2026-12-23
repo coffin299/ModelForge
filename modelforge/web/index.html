@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ModelForge</title>
-  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/styles.css?v=20261223b">
 </head>
 <body>
   <div class="app">
@@ -17,7 +17,6 @@
         <button data-page="blender">Blender編集</button>
         <button data-page="output">最終出力</button>
       </nav>
-      <div class="userbox">admin</div>
     </header>
 
     <div class="workspace">
@@ -185,6 +184,10 @@
                   <button class="ghost" id="cancelImageBtn">生成をキャンセル</button>
                   <button class="ghost" id="multiviewBtn">複数視点を生成</button>
                 </div>
+                <div class="progress-block" id="imageProgressBlock">
+                  <div class="progress-label" id="imageProgressLabel">待機中</div>
+                  <div class="bar"><span id="imageProgressBar"></span></div>
+                </div>
                 <pre id="progress" class="log"></pre>
               </div>
 
@@ -267,6 +270,10 @@
               <button class="ghost" id="regen3dBtn">再生成</button>
             </div>
             <pre id="inputReport" class="log"></pre>
+            <div class="progress-block" id="threedProgressBlock">
+              <div class="progress-label" id="threedProgressLabel">待機中</div>
+              <div class="bar"><span id="threedProgressBar"></span></div>
+            </div>
             <pre id="threedProgress" class="log"></pre>
           </div>
         </section>
@@ -298,6 +305,10 @@
               <button class="ghost" id="startTrainBtn">Mock学習を開始</button>
               <button class="ghost" id="cancelTrainBtn">学習をキャンセル</button>
             </div>
+            <div class="progress-block" id="trainProgressBlock">
+              <div class="progress-label" id="trainProgressLabel">待機中</div>
+              <div class="bar"><span id="trainProgressBar"></span></div>
+            </div>
             <pre id="loraOut" class="log"></pre>
           </div>
         </section>
@@ -314,6 +325,13 @@
               <button class="primary" id="openDownloadBtn">モデルをダウンロード</button>
             </div>
             <pre id="gpuStatus" class="log"></pre>
+            <h3>環境変数</h3>
+            <p class="muted">HF_TOKEN などの必要な値を GUI から保存します。秘密値は再表示しません。保存先は Git 管理外の .env です。</p>
+            <div id="settingsEnvFields" class="stack"></div>
+            <div class="row">
+              <button class="primary" id="saveEnvBtn">環境変数を保存</button>
+            </div>
+            <p id="envStatus" class="muted"></p>
             <div id="settingsModels"></div>
           </div>
         </section>
@@ -341,7 +359,9 @@
             <p>画像モデルと LLM はファイルパスで指定し、選択内容を保存します。LLM の実ロードは起動済み llama.cpp が行います。</p>
             <p>ループバック以外で API を公開する場合は MODELFORGE_API_TOKEN が必要です。</p>
             <p>ループバック待ち受けはローカル専用です。トークン未設定の外部公開はしません。トークン設定時は /docs も認証が必要です。</p>
-            <p>Windows では start.bat から起動できます。Python 3.11 が必要で、.venv があればそれが 3.11 のときだけ起動します。</p>
+            <p>Windows では start.bat から起動できます。Python 3.11 が必要です。既存の .venv が 3.11 以外でも削除せず退避します。依存が揃っていれば起動時に pip しません。</p>
+            <p>HF_TOKEN などの環境変数は初回起動画面と設定画面から保存できます。秘密値は画面へ再表示しません。</p>
+            <p>画像ジョブを二重にキャンセルしても、GPU ロックの後始末は最後まで行います。完了済みジョブの状態はキャンセルで上書きしません。</p>
           </div>
         </section>
 
@@ -359,13 +379,34 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="envModal">
+    <div class="modal stack">
+      <h3>初回の環境設定</h3>
+      <p class="muted">gated モデルには HF_TOKEN が必要です。分かる範囲で入力し、あとから設定画面でも変更できます。値は .env に保存し、Git には含めません。秘密値は保存後に再表示しません。</p>
+      <div id="firstLaunchEnvFields" class="stack"></div>
+      <p id="firstLaunchEnvStatus" class="muted"></p>
+      <div class="row">
+        <button class="primary" id="saveFirstLaunchEnvBtn">保存して続ける</button>
+        <button class="ghost" id="skipFirstLaunchEnvBtn">あとで設定する</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-backdrop" id="downloadModal">
     <div class="modal stack">
       <h3>モデルダウンロード</h3>
-      <p class="muted">初回起動時、または手動でレジストリのモデルを取得できます。ライセンス確認なしでは開始しません。モデル本体は Git に含めません。</p>
+      <p class="muted">初回起動時、または手動でレジストリのモデルを取得できます。ライセンス確認なしでは開始しません。モデル本体は Git に含めません。gated モデルは Hugging Face 上で利用条件へ同意し、HF_TOKEN を設定してください。</p>
+      <label class="field">HF_TOKEN
+        <input id="downloadHfToken" type="password" autocomplete="off" placeholder="未設定なら入力">
+      </label>
+      <p id="downloadHfTokenStatus" class="muted"></p>
       <div id="downloadList"></div>
       <label class="row"><input id="acceptLicense" type="checkbox"> 表示されたライセンス条件を確認し、取得に同意します</label>
       <label class="row"><input id="allowDisabled" type="checkbox" checked> enabled: false の登録モデル取得を許可します</label>
+      <div class="progress-block" id="downloadProgressBlock">
+        <div class="progress-label" id="downloadProgressLabel">待機中</div>
+        <div class="bar"><span id="downloadProgressBar"></span></div>
+      </div>
       <pre id="downloadStatus" class="log"></pre>
       <div class="row">
         <button class="primary" id="startDownloadBtn">選択したモデルを取得</button>
@@ -382,6 +423,6 @@
       }
     }
   </script>
-  <script type="module" src="/static/app.js"></script>
+  <script type="module" src="/static/app.js?v=20261223b"></script>
 </body>
 </html>

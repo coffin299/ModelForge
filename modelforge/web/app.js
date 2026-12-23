@@ -15,6 +15,8 @@ const state = {
   blenderProjectId: null,
   llmProvider: "mock",
   results: [],
+  setupModels: [],
+  envFields: [],
 };
 
 const VIEW_SLOTS = [
@@ -25,6 +27,46 @@ const VIEW_SLOTS = [
   { keys: ["back"], label: "背面", input: "viewBack" },
   { keys: ["face_closeup", "face"], label: "顔アップ", input: "viewFace" },
 ];
+
+function formatBytes(value) {
+  const size = Number(value);
+  if (!Number.isFinite(size) || size < 0) return "--";
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  if (size < 1024 * 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(size / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function setProgress(blockId, barId, labelId, ratio, text, indeterminate = false) {
+  const block = document.getElementById(blockId);
+  const bar = document.getElementById(barId);
+  const label = document.getElementById(labelId);
+  if (!block || !bar || !label) return;
+  const known = Number.isFinite(ratio);
+  const percent = known ? Math.max(0, Math.min(100, ratio * 100)) : 0;
+  block.classList.toggle("is-indeterminate", Boolean(indeterminate) || !known);
+  bar.style.width = `${percent}%`;
+  label.textContent = text;
+}
+
+function jobProgressRatio(job) {
+  if (!job) return null;
+  if (job.progress == null || job.progress === "") return null;
+  const value = Number(job.progress);
+  if (!Number.isFinite(value)) return null;
+  return value > 1 ? value / 100 : value;
+}
+
+function statusProgressRatio(status) {
+  if (status === "completed") return 1;
+  if (status === "failed" || status === "cancelled") return 0;
+  if (status === "queued") return 0.05;
+  if (status === "cancelling") return null;
+  if (status === "running" || status === "preprocessing" || status === "generating" || status === "validating") {
+    return null;
+  }
+  return null;
+}
 
 function ejectAfterUse() {
   const box = document.getElementById("ejectAfterUse");
@@ -404,6 +446,8 @@ async function refreshLogs() {
 
 async function renderDownloadList() {
   const setup = await api("/api/setup");
+  // 取得可否の判定に使うので、最新のレジストリ状態を保持する。
+  state.setupModels = setup.models || [];
   const list = document.getElementById("downloadList");
   const settings = document.getElementById("settingsModels");
   const html = (setup.models || []).map((model) => `
@@ -419,19 +463,109 @@ async function renderDownloadList() {
   return setup;
 }
 
+function escapeHtml(value) {
+  return String(value || "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function envFieldHtml(field, prefix) {
+  const inputType = field.secret ? "password" : "text";
+  const placeholder = field.secret
+    ? (field.set ? "設定済み。変更するときだけ入力" : "未設定")
+    : (field.value || "");
+  const value = field.secret ? "" : (field.value || "");
+  return `
+    <label class="field">${escapeHtml(field.label)}
+      <input id="${prefix}-${field.key}" data-env-key="${field.key}" type="${inputType}" value="${escapeHtml(value)}" placeholder="${escapeHtml(placeholder)}" autocomplete="off">
+    </label>
+    <p class="muted">${escapeHtml(field.help)}${field.set ? " / 設定済み" : " / 未設定"}${field.restart_required ? " / 再起動後に反映" : ""}</p>
+  `;
+}
+
+async function loadEnvSettings() {
+  const payload = await api("/api/env");
+  state.envFields = payload.fields || [];
+  return payload;
+}
+
+function renderEnvFields(containerId, firstLaunchOnly) {
+  const container = document.getElementById(containerId);
+  const fields = (state.envFields || []).filter((field) => !firstLaunchOnly || field.first_launch);
+  container.innerHTML = fields.map((field) => envFieldHtml(field, containerId)).join("");
+}
+
+function collectEnvValues(containerId) {
+  const values = {};
+  document.querySelectorAll(`#${containerId} [data-env-key]`).forEach((node) => {
+    const key = node.getAttribute("data-env-key");
+    const field = (state.envFields || []).find((item) => item.key === key) || {};
+    // 秘密欄の空欄は既存値を残す。
+    if (field.secret && !node.value) return;
+    values[key] = node.value;
+  });
+  return values;
+}
+
+async function saveEnvFrom(containerId, statusId) {
+  const saved = await api("/api/env", {
+    method: "PUT",
+    body: JSON.stringify({ values: collectEnvValues(containerId) }),
+  });
+  state.envFields = saved.fields || [];
+  const status = document.getElementById(statusId);
+  if (status) {
+    status.textContent = saved.hf_token_set
+      ? "環境変数を保存しました。HF_TOKEN は設定済みです。"
+      : "環境変数を保存しました。HF_TOKEN は未設定です。";
+  }
+  return saved;
+}
+
 async function maybeOpenFirstLaunch() {
   const setup = await renderDownloadList();
+  await loadEnvSettings();
+  renderEnvFields("settingsEnvFields", false);
+  const tokenStatus = document.getElementById("downloadHfTokenStatus");
+  if (tokenStatus) {
+    tokenStatus.textContent = setup.hf_token_set ? "HF_TOKEN は設定済みです。" : "HF_TOKEN は未設定です。";
+  }
   if (setup.first_launch) {
-    document.getElementById("downloadModal").classList.add("open");
+    renderEnvFields("firstLaunchEnvFields", true);
+    document.getElementById("envModal").classList.add("open");
   }
 }
 
+function renderDownloadProgress(job) {
+  const ratio = jobProgressRatio(job);
+  const filePart = job.file_count
+    ? `${job.file_index || 0}/${job.file_count}`
+    : "";
+  const bytes = job.total_bytes
+    ? `${formatBytes(job.downloaded_bytes)} / ${formatBytes(job.total_bytes)}`
+    : formatBytes(job.downloaded_bytes);
+  const percent = ratio == null ? "" : ` ${Math.round(ratio * 100)}%`;
+  const name = job.filename || job.model_id || "";
+  const text = [job.status, name, filePart, bytes + percent].filter(Boolean).join(" · ");
+  setProgress(
+    "downloadProgressBlock",
+    "downloadProgressBar",
+    "downloadProgressLabel",
+    ratio,
+    text || job.status,
+    ratio == null && job.status === "running",
+  );
+  document.getElementById("downloadStatus").textContent = text;
+}
+
 async function pollDownload(jobId) {
-  for (let i = 0; i < 3600; i += 1) {
+  for (let i = 0; i < 7200; i += 1) {
     const job = await api(`/api/models/downloads/${jobId}`);
-    document.getElementById("downloadStatus").textContent = JSON.stringify(job, null, 2);
+    renderDownloadProgress(job);
     if (job.status === "completed" || job.status === "failed") return job;
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await new Promise((resolve) => setTimeout(resolve, 400));
   }
   throw new Error("ダウンロードの待機がタイムアウトしました。");
 }
@@ -526,6 +660,7 @@ document.getElementById("saveLock").onclick = async () => {
 
 document.getElementById("enhanceBtn").onclick = async () => {
   try {
+    setProgress("imageProgressBlock", "imageProgressBar", "imageProgressLabel", null, "プロンプトを強化中", true);
     document.getElementById("enhanceMode").value = selectedRadio("enhanceMode", "balanced");
     document.getElementById("promptFormat").value = selectedRadio("promptFormat", "danbooru");
     syncSelectValue("llmSelect", "llmModelPath");
@@ -547,8 +682,10 @@ document.getElementById("enhanceBtn").onclick = async () => {
       document.getElementById("negative").value = data.composed.negative_prompt;
     }
     await refreshGpuStatus();
+    setProgress("imageProgressBlock", "imageProgressBar", "imageProgressLabel", 1, "プロンプト強化が完了しました");
   } catch (error) {
     document.getElementById("llmStatus").textContent = String(error);
+    setProgress("imageProgressBlock", "imageProgressBar", "imageProgressLabel", 0, String(error));
   }
 };
 
@@ -582,19 +719,49 @@ document.getElementById("startTrainBtn").onclick = async () => {
   });
   state.trainJobId = job.job_id;
   document.getElementById("loraOut").textContent = JSON.stringify(job, null, 2);
+  await waitForTrainJob(job.job_id);
 };
+
+async function waitForTrainJob(jobId) {
+  for (let index = 0; index < 600; index += 1) {
+    const job = await api(`/api/loras/training/${jobId}`);
+    const ratio = job.status === "completed" ? 1 : statusProgressRatio(job.status);
+    setProgress(
+      "trainProgressBlock",
+      "trainProgressBar",
+      "trainProgressLabel",
+      ratio,
+      job.status,
+      ratio == null,
+    );
+    document.getElementById("loraOut").textContent = JSON.stringify(job, null, 2);
+    if (["completed", "failed", "cancelled"].includes(job.status)) return job;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
+  throw new Error("学習の完了待ちがタイムアウトしました。");
+}
 
 document.getElementById("cancelTrainBtn").onclick = async () => {
   if (!state.trainJobId) return;
   const job = await api(`/api/loras/training/${state.trainJobId}/cancel`, { method: "POST" });
   document.getElementById("loraOut").textContent = JSON.stringify(job, null, 2);
+  setProgress("trainProgressBlock", "trainProgressBar", "trainProgressLabel", null, job.status, true);
 };
 
 async function waitForImageJob(jobId) {
   // 完了か失敗が見えるまでジョブ状態を確認する。
   for (let index = 0; index < 600; index += 1) {
     const job = await api(`/api/image/jobs/${jobId}`);
+    const ratio = job.status === "completed" ? 1 : jobProgressRatio(job);
     document.getElementById("progress").textContent = job.status;
+    setProgress(
+      "imageProgressBlock",
+      "imageProgressBar",
+      "imageProgressLabel",
+      job.status === "running" && (ratio == null || ratio <= 0.05) ? null : ratio,
+      job.status,
+      job.status === "running" || job.status === "cancelling",
+    );
     if (["completed", "failed", "cancelled"].includes(job.status)) {
       return job;
     }
@@ -643,6 +810,7 @@ document.getElementById("generateBtn").onclick = async () => {
     const result = match ? await api(`/api/image/results/${match.result_id}`) : finished;
     state.result = result;
     document.getElementById("progress").textContent = finished.status;
+    setProgress("imageProgressBlock", "imageProgressBar", "imageProgressLabel", 1, finished.status);
     document.getElementById("resultMeta").textContent = JSON.stringify(result.metadata || {}, null, 2);
     document.getElementById("resultNote").textContent = "3Dモデルの生成が完了する前の画像結果です。";
     if (result.result_id) showImagePreview(result.result_id);
@@ -650,6 +818,7 @@ document.getElementById("generateBtn").onclick = async () => {
     await refreshGpuStatus();
   } catch (error) {
     document.getElementById("progress").textContent = String(error);
+    setProgress("imageProgressBlock", "imageProgressBar", "imageProgressLabel", 0, String(error));
   }
 };
 
@@ -657,6 +826,14 @@ document.getElementById("cancelImageBtn").onclick = async () => {
   if (!state.imageJobId) return;
   const job = await api(`/api/image/jobs/${state.imageJobId}/cancel`, { method: "POST" });
   document.getElementById("progress").textContent = JSON.stringify(job, null, 2);
+  setProgress(
+    "imageProgressBlock",
+    "imageProgressBar",
+    "imageProgressLabel",
+    job.status === "cancelled" ? 0 : null,
+    job.status,
+    job.status !== "cancelled",
+  );
 };
 
 async function generateCurrentMultiview() {
@@ -674,6 +851,7 @@ async function generateCurrentMultiview() {
   state.mvResultId = generated.result_id;
   state.mvApproved = false;
   document.getElementById("progress").textContent = generated.view.view_id;
+  setProgress("imageProgressBlock", "imageProgressBar", "imageProgressLabel", 1, generated.view.view_id);
   if (generated.generation && generated.generation.result_id) {
     showImagePreview(generated.generation.result_id);
   }
@@ -767,6 +945,15 @@ document.getElementById("generate3dBtn").onclick = async () => {
     for (let index = 0; index < 600; index += 1) {
       job = await api(`/api/threed/jobs/${started.job_id}`);
       document.getElementById("threedProgress").textContent = job.status;
+      const ratio = job.status === "completed" ? 1 : jobProgressRatio(job);
+      setProgress(
+        "threedProgressBlock",
+        "threedProgressBar",
+        "threedProgressLabel",
+        ratio,
+        job.status,
+        ratio == null || job.status === "cancelling",
+      );
       if (["completed", "failed", "cancelled"].includes(job.status)) break;
       if (job.status === "cancelling") {
         document.getElementById("threedProgress").textContent = "cancelling";
@@ -783,6 +970,7 @@ document.getElementById("generate3dBtn").onclick = async () => {
       review_status: job.review_status,
       progress: job.progress,
     }, null, 2);
+    setProgress("threedProgressBlock", "threedProgressBar", "threedProgressLabel", 1, job.status);
     document.getElementById("resultNote").textContent = "3Dモデルの生成が完了しました！";
     const glb = currentGlbArtifact();
     if (glb) await loadPreview(glb.artifact_id);
@@ -790,6 +978,7 @@ document.getElementById("generate3dBtn").onclick = async () => {
     setPage("image");
   } catch (error) {
     document.getElementById("threedProgress").textContent = String(error);
+    setProgress("threedProgressBlock", "threedProgressBar", "threedProgressLabel", 0, String(error));
   }
 };
 
@@ -797,6 +986,14 @@ document.getElementById("cancel3dBtn").onclick = async () => {
   if (!state.threedJob) return;
   const job = await api(`/api/threed/jobs/${state.threedJob.job_id}/cancel`, { method: "POST" });
   document.getElementById("threedProgress").textContent = JSON.stringify(job, null, 2);
+  setProgress(
+    "threedProgressBlock",
+    "threedProgressBar",
+    "threedProgressLabel",
+    job.status === "cancelled" ? 0 : jobProgressRatio(job),
+    job.status,
+    job.status !== "cancelled",
+  );
 };
 
 document.getElementById("approve3dBtn").onclick = async () => {
@@ -897,7 +1094,34 @@ document.getElementById("ejectGpuBtn").onclick = async () => {
 };
 document.getElementById("refreshLogs").onclick = () => refreshLogs();
 document.getElementById("openDownloadBtn").onclick = async () => {
-  await renderDownloadList();
+  const setup = await renderDownloadList();
+  await loadEnvSettings();
+  const tokenStatus = document.getElementById("downloadHfTokenStatus");
+  tokenStatus.textContent = setup.hf_token_set ? "HF_TOKEN は設定済みです。" : "HF_TOKEN は未設定です。";
+  document.getElementById("downloadModal").classList.add("open");
+};
+
+document.getElementById("saveEnvBtn").onclick = async () => {
+  try {
+    await saveEnvFrom("settingsEnvFields", "envStatus");
+    renderEnvFields("settingsEnvFields", false);
+  } catch (error) {
+    document.getElementById("envStatus").textContent = String(error);
+  }
+};
+
+document.getElementById("saveFirstLaunchEnvBtn").onclick = async () => {
+  try {
+    await saveEnvFrom("firstLaunchEnvFields", "firstLaunchEnvStatus");
+    document.getElementById("envModal").classList.remove("open");
+    document.getElementById("downloadModal").classList.add("open");
+  } catch (error) {
+    document.getElementById("firstLaunchEnvStatus").textContent = String(error);
+  }
+};
+
+document.getElementById("skipFirstLaunchEnvBtn").onclick = async () => {
+  document.getElementById("envModal").classList.remove("open");
   document.getElementById("downloadModal").classList.add("open");
 };
 
@@ -914,18 +1138,38 @@ document.getElementById("startDownloadBtn").onclick = async () => {
     document.getElementById("downloadStatus").textContent = "ライセンス確認に同意してください。";
     return;
   }
+  const typedToken = document.getElementById("downloadHfToken").value.trim();
+  if (typedToken) {
+    await api("/api/env", {
+      method: "PUT",
+      body: JSON.stringify({ values: { HF_TOKEN: typedToken } }),
+    });
+    document.getElementById("downloadHfToken").value = "";
+    document.getElementById("downloadHfTokenStatus").textContent = "HF_TOKEN は設定済みです。";
+  }
   const selected = [...document.querySelectorAll("#downloadList .download-model:checked")].map((node) => node.value);
   if (!selected.length) {
     document.getElementById("downloadStatus").textContent = "取得するモデルを選んでください。";
     return;
   }
+  const allowDisabled = document.getElementById("allowDisabled").checked;
+  const blocked = (state.setupModels || []).filter(
+    (model) => selected.includes(model.id) && model.enabled === false,
+  );
+  // 無効モデルを選んだまま許可が無ければ、API を呼ぶ前に止める。
+  if (blocked.length && !allowDisabled) {
+    document.getElementById("downloadStatus").textContent =
+      "無効な登録モデルを取得するには、「enabled: false の登録モデル取得を許可します」にチェックしてください。";
+    return;
+  }
   try {
+    setProgress("downloadProgressBlock", "downloadProgressBar", "downloadProgressLabel", 0, "開始しています", true);
     for (const modelId of selected) {
       const job = await api(`/api/models/${modelId}/download`, {
         method: "POST",
         body: JSON.stringify({
           accept_license: true,
-          allow_disabled: document.getElementById("allowDisabled").checked,
+          allow_disabled: allowDisabled,
         }),
       });
       const finished = await pollDownload(job.job_id);
@@ -938,8 +1182,11 @@ document.getElementById("startDownloadBtn").onclick = async () => {
       body: JSON.stringify({ skipped_download: false }),
     });
     await renderDownloadList();
+    setProgress("downloadProgressBlock", "downloadProgressBar", "downloadProgressLabel", 1, "取得が完了しました");
+    document.getElementById("downloadStatus").textContent = "取得が完了しました。";
   } catch (error) {
     document.getElementById("downloadStatus").textContent = String(error);
+    setProgress("downloadProgressBlock", "downloadProgressBar", "downloadProgressLabel", 0, String(error));
   }
 };
 

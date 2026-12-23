@@ -17,6 +17,7 @@ from modelforge.lora.service import LoraService
 from modelforge.procutil import (
     attach_process_group,
     process_group_kwargs,
+    process_group_stopped,
     request_cancel,
     wait_process,
 )
@@ -170,12 +171,30 @@ class TrainingManager:
 
     def cancel(self, job_id: str) -> dict[str, Any]:
         """キャンセルフラグを立て、実行中 Worker があれば止める。"""
-        self.get(job_id)
+        job = self.get(job_id)
+        # 完了済み・失敗済みの学習結果を cancelled で塗り替えない。
+        if job["status"] in {"completed", "failed", "cancelled"}:
+            return job
         self._cancel_flags[job_id] = True
         process = self._process
-        # 実行中の外部学習は子プロセスごと止める。drain は待機側に任せる。
+        stopped = True
+        # 実行中の外部学習は子プロセスごと止める。再送でも停止確認はする。
         if process is not None and self._active_job_id == job_id:
-            request_cancel(process)
+            stopped = request_cancel(process)
+            if not stopped:
+                stopped = process_group_stopped(process)
+        if not stopped:
+            self.db.execute(
+                """
+                UPDATE lora_training_jobs
+                SET status = ?, updated_at = ?
+                WHERE job_id = ?
+                """,
+                ("cancelling", utc_now(), job_id),
+            )
+            payload = self.get(job_id)
+            payload["stopped"] = False
+            return payload
         self.db.execute(
             """
             UPDATE lora_training_jobs
@@ -184,7 +203,9 @@ class TrainingManager:
             """,
             ("cancelled", utc_now(), job_id),
         )
-        return self.get(job_id)
+        payload = self.get(job_id)
+        payload["stopped"] = True
+        return payload
 
     def _run_mock(self, job_id: str, dataset_path: str) -> Path:
         output_dir = Path(dataset_path) / "trained"

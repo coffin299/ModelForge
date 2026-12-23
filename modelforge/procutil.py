@@ -30,6 +30,8 @@ def attach_process_group(process: subprocess.Popen[str]) -> subprocess.Popen[str
     # グループを抜けた子孫も後から止められるよう、見た PID を残す。
     process._mf_seen_pids = set()  # type: ignore[attr-defined]
     _remember_descendants(process)
+    # 親死亡や setsid の前に子孫 PID を拾い続ける。
+    _start_descendant_watcher(process)
     return process
 
 
@@ -299,6 +301,29 @@ def _windows_children_map() -> dict[int, list[int]]:
     finally:
         kernel32.CloseHandle(snapshot)
     return mapping
+
+
+def _start_descendant_watcher(process: subprocess.Popen[str]) -> None:
+    """親が先に死んでも、見えた子孫 PID を残す監視を始める。"""
+    if getattr(process, "_mf_watch", False):
+        return
+    process._mf_watch = True  # type: ignore[attr-defined]
+
+    def _watch() -> None:
+        # 親と記録済み子孫が残る間は PID を更新する。
+        idle_rounds = 0
+        while idle_rounds < 40:
+            _remember_descendants(process)
+            parent_alive = process.poll() is None
+            children_alive = bool(_alive_remembered_pids(process))
+            if parent_alive or children_alive:
+                idle_rounds = 0
+            else:
+                idle_rounds += 1
+            time.sleep(0.05)
+
+    watcher = threading.Thread(target=_watch, daemon=True)
+    watcher.start()
 
 
 def _remember_descendants(process: subprocess.Popen[str]) -> None:
