@@ -32,9 +32,9 @@ UI では初回起動時、または設定画面の「モデルをダウンロ�
 3. 明示フラグ付きで取得する
 
 ```bat
-python -m pip install -r requirements.txt
-python -m modelforge info hunyuan3d-2mv
-python -m modelforge download hunyuan3d-2mv --accept-license --allow-disabled
+py -3.11 -m pip install -r requirements.txt
+py -3.11 -m modelforge info hunyuan3d-2mv
+py -3.11 -m modelforge download hunyuan3d-2mv --accept-license --allow-disabled
 ```
 
 認証が必要なモデルでは、環境変数 `HF_TOKEN` または `HUGGINGFACE_HUB_TOKEN` を使います。トークンをソースや registry に書かないでください。
@@ -65,6 +65,6 @@ python -m modelforge download hunyuan3d-2mv --accept-license --allow-disabled
   - Hugging Face 上で gated
 
 ```bat
-python -m modelforge info stable-fast-3d
-python -m modelforge download stable-fast-3d --accept-license --allow-disabled
+py -3.11 -m modelforge info stable-fast-3d
+py -3.11 -m modelforge download stable-fast-3d --accept-license --allow-disabled
 ```

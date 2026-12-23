@@ -132,12 +132,12 @@ Forge は `/sdapi/v1/unload-checkpoint`、ComfyUI は `/free` を使う。llama.
 ## 9. 起動
 
 ```bat
-python -m pip install -r requirements.txt
+py -3.11 -m pip install -r requirements.txt
 start.bat
-python -m modelforge serve
+py -3.11 -m modelforge serve
 ```
 
-`start.bat` は Python 3.11 以降を要求する。`.venv` があればその interpreter を使い、仮想環境は作成しない。
+`start.bat` と `serve` は Python 3.11 を要求する。`.venv` があればそれが 3.11 のときだけ使い、仮想環境は作成しない。`.venv` が無い場合は `py` ランチャー、PATH、既定のインストール先から 3.11 を探し、依存パッケージが入っている interpreter を優先する。
 
 既定 URL は `http://127.0.0.1:8765`。初期画像生成 Provider は mock。
 

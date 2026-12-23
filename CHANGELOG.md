@@ -17,13 +17,14 @@
 - 低 VRAM 向けのモデル順次ロードと使用後 eject
 - 初回起動時と設定画面からのモデルダウンロード
 - キャラクター選択、参照画像一覧、GPU 使用率表示
-- Windows 向け `start.bat`。Python 3.11 以降を要求し、`.venv` があればそこから起動する
+- Windows 向け `start.bat`。Python 3.11 を要求し、`.venv` があればそこから起動する
 - 複数視点の「承認して次方向を生成」と、LoRA 管理の学習キャンセル
 - 実測できる環境向けの `required_free_mb` 下限
 - 画像 Checkpoint / VAE と LLM GGUF のパス指定と選択保存
 
 ### Fixed
 
+- 起動を Python 3.11 に固定し、3.12 以降へは切り替えない
 - Eject 失敗時に次モデルをロードせず Scheduler を停止する
 - GPU 処理を直列化し、所有者トークンで解放する
 - キャンセル時に Provider 停止と eject を行う

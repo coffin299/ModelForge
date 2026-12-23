@@ -80,6 +80,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise ModelForgeError(
                     "0.0.0.0 など外部 bind では MODELFORGE_API_TOKEN が必要です。"
                 )
+            # UI 起動は Python 3.11 に固定する。
+            if sys.version_info[:2] != (3, 11):
+                current = ".".join(str(part) for part in sys.version_info[:3])
+                raise ModelForgeError(
+                    f"Python 3.11 が必要です。検出したバージョン: {current}"
+                )
             if not loopback:
                 print("警告: 外部インターフェースで待ち受けます。API トークン認証を使います。")
             uvicorn.run(

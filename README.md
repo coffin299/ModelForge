@@ -3,7 +3,7 @@
 # ModelForge
 
 [![CI](https://github.com/coffin299/ModelForge/actions/workflows/ci.yml/badge.svg)](https://github.com/coffin299/ModelForge/actions/workflows/ci.yml)
-[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 
@@ -45,7 +45,7 @@ Stable Diffusion 自体の再実装ではありません。画像生成エンジ
 ## 動作環境
 
 - OS: Windows / Linux / macOS を想定。開発確認は Windows
-- Python: 3.11 以降が必要
+- Python: 3.11 が必要
 - 画像生成 UI の Mock 動作に GPU は不要
 - 低 VRAM 時は `eject_after_use` により、LLM → 画像 → 3D を同時常駐させない
 - 実生成にはユーザー所有の Forge、ComfyUI、または Diffusers Worker が必要
@@ -57,7 +57,7 @@ Stable Diffusion 自体の再実装ではありません。画像生成エンジ
 ## インストール
 
 ```bat
-python -m pip install -r requirements.txt
+py -3.11 -m pip install -r requirements.txt
 ```
 
 仮想環境を使う場合は各自で作成してください。`.venv/` は Git 管理しません。
@@ -66,11 +66,11 @@ python -m pip install -r requirements.txt
 
 ## 起動
 
-Windows では `start.bat` を実行できます。中身は英語です。`.venv\Scripts\python.exe` があればそこから起動し、なければ Python 3.11 以降を探します。仮想環境は自動作成しません。
+Windows では `start.bat` を実行できます。中身は英語です。Python 3.11 だけを使います。`.venv\Scripts\python.exe` があればそれが 3.11 のときだけ起動します。なければインストール済みの Python 3.11 を探し、依存パッケージが入っている interpreter を優先します。仮想環境は自動作成しません。
 
 ```bat
 start.bat
-python -m modelforge serve
+py -3.11 -m modelforge serve
 ```
 
 ブラウザで `http://127.0.0.1:8765` を開きます。初期 Provider は `mock` です。
@@ -84,8 +84,8 @@ python -m modelforge serve
 モデル取得 CLI は従来どおり使えます。
 
 ```bat
-python -m modelforge list
-python -m modelforge info hunyuan3d-2mv
+py -3.11 -m modelforge list
+py -3.11 -m modelforge info hunyuan3d-2mv
 ```
 
 ## モデルと生成物の配置
@@ -123,8 +123,8 @@ ModelForge/
 ## 開発
 
 ```bat
-python -m unittest discover -s tests -v
-python scripts/check_repo_safety.py
+py -3.11 -m unittest discover -s tests -v
+py -3.11 scripts/check_repo_safety.py
 ```
 
 `check_repo_safety.py` は追跡中の秘密ファイル、実トークン、モデル本体、大きすぎるバイナリを検出します。識別子の `hf_` は対象にしません。

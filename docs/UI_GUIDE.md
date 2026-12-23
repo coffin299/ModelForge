@@ -9,7 +9,7 @@ This guide describes each ModelForge UI item in Japanese and English.
 
 | Item / 項目 | 日本語 | English |
 | --- | --- | --- |
-| start.bat | Windows 用の起動バッチです。Python 3.11 以降が必要で、`.venv` があればそこから起動します。 | Windows launcher. Requires Python 3.11 or newer and uses `.venv` when present. |
+| start.bat | Windows 用の起動バッチです。Python 3.11 だけを使い、`.venv` があればそれが 3.11 のときだけ起動します。`.venv` が無い場合はインストール済みの 3.11 を探し、依存パッケージがある interpreter を優先します。 | Windows launcher. Requires Python 3.11 and uses `.venv` only when that environment is 3.11. Without `.venv`, it searches installed 3.11 interpreters and prefers one that already has the required packages. |
 
 ## Navigation / 画面移動
 
