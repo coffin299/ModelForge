@@ -144,7 +144,7 @@ start.bat
 py -3.11 -m modelforge serve
 ```
 
-`start.bat` と `serve` は Python 3.11 を要求する。`start.bat` は `py -3.11` で `.venv` を用意し、3.11 以外の `.venv` は削除せず退避する。依存が揃っていれば pip を省略する。`serve` 自体は仮想環境を作らない。画像ジョブの二重キャンセルでも finish と GPU ロック解放を最後まで行う。
+`start.bat` と `serve` は Python 3.11 を要求する。`start.bat` は `py -3.11` で `.venv` を用意し、3.11 以外の `.venv` は削除せず退避する。依存が揃っていれば pip を省略する。`serve` 自体は仮想環境を作らない。`serve` は待ち受けを開始できたときだけ既定のブラウザで画面を開き（全インターフェース待ち受けはループバックで開く）、`--no-browser` で無効にする。画像ジョブの二重キャンセルでも finish と GPU ロック解放を最後まで行う。
 
 既定 URL は `http://127.0.0.1:8765`。初期画像生成 Provider は diffusers、3D は hunyuan3d-2mv。旧設定の `mock` は既定値に置き換え、学習は `MODELFORGE_LORA_TRAINER` が無ければ失敗する。初回起動では環境設定画面を出し、`HF_TOKEN` などを `.env` へ保存できる。`PUT /api/env` は画面の CSRF か現在の API トークンが無いと拒否する。実行ファイルパスは絶対パス・実在・許可した名前または拡張子を確認する。`MODELFORGE_API_TOKEN` は保存直後から認証へ使い、無認証では消去できない。URL 資格情報は応答で伏せ、`.env` は所有者だけが読める権限で書き、固定名 `.env.tmp` は使わない。秘密値は API 応答へ含めない。gated モデルはトークン設定後も、同じ Hugging Face アカウントで利用条件へ同意していないと取得できない。未対応の `init_image` / `denoise` は黙殺せず拒否する。画像が確定していない submitted 結果へ `result_id` は発行しない。
 

@@ -418,6 +418,17 @@ class EighthDownloadTests(unittest.TestCase):
         self.assertEqual(result["tag"], "b100")
         self.assertEqual(len(self._extracted()), 1)
 
+    def test_markdown_link_release_format_installs(self) -> None:
+        # 2026-12 時点の latest は、タグを Markdown リンクで書く。
+        result = self._install(
+            body=(
+                "**Nightly build:** [b100]"
+                "(https://github.com/ggml-org/llama.cpp/releases/tag/b100)\r\n"
+            )
+        )
+        self.assertEqual(result["tag"], "b100")
+        self.assertEqual(len(self._extracted()), 1)
+
     def test_internal_download_url_is_never_requested(self) -> None:
         from modelforge.errors import DownloadError
 

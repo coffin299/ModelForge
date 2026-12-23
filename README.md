@@ -75,7 +75,7 @@ start.bat
 py -3.11 -m modelforge serve
 ```
 
-ブラウザで [http://127.0.0.1:8765](http://127.0.0.1:8765) を開きます。初期 Provider は画像が `diffusers`、3D が `hunyuan3d-2mv` です。画像を生成するには、設定画面でローカル推論エンジンを導入して Checkpoint を指定するか、Forge / ComfyUI を起動してください。テスト用の mock は廃止しました。`.env` や YAML に残った `mock` は既定の Provider に置き換えます。
+サーバが待ち受けを始めると、既定のブラウザで [http://127.0.0.1:8765](http://127.0.0.1:8765) を自動で開きます。開きたくない場合は `start.bat --no-browser`（または `serve --no-browser`）を使います。初期 Provider は画像が `diffusers`、3D が `hunyuan3d-2mv` です。画像を生成するには、設定画面でローカル推論エンジンを導入して Checkpoint を指定するか、Forge / ComfyUI を起動してください。テスト用の mock は廃止しました。`.env` や YAML に残った `mock` は既定の Provider に置き換えます。
 
 - 既定の待ち受けは `127.0.0.1` のローカル専用です
 - `--host 0.0.0.0` などループバック以外では `MODELFORGE_API_TOKEN` が必要です

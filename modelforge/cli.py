@@ -52,6 +52,11 @@ def build_parser() -> argparse.ArgumentParser:
     serve_parser = subparsers.add_parser("serve", help="画像生成 UI と API を起動する")
     serve_parser.add_argument("--host", default="127.0.0.1")
     serve_parser.add_argument("--port", type=int, default=8765)
+    serve_parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="起動後に既定のブラウザを開かない",
+    )
     return parser
 
 
@@ -70,7 +75,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.command == "serve":
             import os
-            import uvicorn
+
+            # uvicorn は UI 起動時だけ読み込む。
+            from modelforge.server import run_server
 
             host = str(args.host)
             token = os.environ.get("MODELFORGE_API_TOKEN", "").strip()
@@ -90,13 +97,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print("警告: 外部インターフェースで待ち受けます。API トークン認証を使います。")
             # Host 許可リストが bind 先を見られるよう、起動前に残す。
             os.environ["MODELFORGE_BIND_HOST"] = host
-            uvicorn.run(
-                "modelforge.api.app:create_app",
-                factory=True,
-                host=args.host,
-                port=args.port,
-            )
-            return 0
+            return run_server(host, args.port, open_browser=not args.no_browser)
         if args.command == "download":
             result = download_model(
                 get_model(models, args.model_id),

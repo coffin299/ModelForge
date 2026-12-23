@@ -25,6 +25,7 @@
 - ダウンロード、生成、学習の GUI プログレスバー
 - 初回起動と設定画面からの環境変数 GUI 保存
 - ローカル llama-server と Diffusers Worker による単体の LLM 推論と画像生成
+- 起動後に既定のブラウザで画面を自動で開く。`--no-browser` で無効にする
 
 ### Removed
 
@@ -38,6 +39,7 @@
 ### Fixed
 
 - Checkpoint / VAE / LLM のパス入力欄がラベル幅に押し込まれていたのを、一覧と同じ幅にする
+- llama.cpp の latest 本文がタグを Markdown リンクで書く形式でも、エンジン導入できるようにする
 - 画面の無効モデル許可を取得 API へ渡し、CLI 向け拒否文を出さないようにする
 - Hugging Face の gated 取得失敗時に利用条件同意と HF_TOKEN を案内する
 - HF_TOKEN 設定済みでも gated アクセス権が無い場合は、トークン再設定ではなくモデルページでの同意を案内する

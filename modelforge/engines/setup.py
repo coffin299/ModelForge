@@ -47,8 +47,8 @@ from modelforge.gpu.manager import GpuResourceManager
 # llama.cpp の GitHub API。バイナリは nightly タグ側にある。
 _LLAMA_LATEST = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"
 _LLAMA_TAG = "https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/{tag}"
-# latest 本文の "**Nightly build:** b1234" からタグ部分を取る。
-_NIGHTLY_PATTERN = re.compile(r"Nightly build:[*\s]*([^\s*]+)")
+# latest 本文の "**Nightly build:** b1234" や "[b1234](URL)" からタグ部分を取る。
+_NIGHTLY_PATTERN = re.compile(r"Nightly build:[*\s]*\[?([^\s*\[\]()]+)")
 # 独立環境へ入れる版と SHA-256 を固定する。torch は取得元が違うので別ファイル。
 _TORCH_CUDA_INDEX = "https://download.pytorch.org/whl/cu124"
 _PYPI_INDEX = "https://pypi.org/simple"
