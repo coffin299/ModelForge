@@ -15,6 +15,37 @@ _SHEET_TERMS = re.compile(
 )
 # 顔アップでは使えない、全身の立ち絵向けの語。
 _FULL_BODY_TERMS = re.compile(r"full[\s-]?body|standing", re.IGNORECASE)
+# 横や後ろのビューと矛盾する、正面向けの語。
+_FRONT_TERMS = re.compile(
+    r"^front$|\bfront[\s-]?(?:view|facing)\b|\bfrom\s+(?:the\s+)?front\b"
+    r"|\bfacing\s+(?:forward|front|(?:the\s+)?(?:viewer|camera))\b"
+    r"|\blooking\s+(?:at|toward)\s+(?:the\s+)?(?:viewer|camera)\b"
+    r"|\bstraight[\s-]?on\b",
+    re.IGNORECASE,
+)
+# 後ろ姿では見えない、顔の語。
+_FACE_TERMS = re.compile(
+    r"\b(?:eyes?|face|facial|mouth|blush|expression|eyebrows?|eyelashes|smil\w*)\b",
+    re.IGNORECASE,
+)
+# ビューごとに Positive から除く語。
+_VIEW_EXCLUDED = {
+    "front_three_quarter": (_FRONT_TERMS,),
+    "left_side": (_FRONT_TERMS,),
+    "right_side": (_FRONT_TERMS,),
+    "back": (_FRONT_TERMS, _FACE_TERMS),
+    "face_closeup": (_FULL_BODY_TERMS,),
+}
+# ビューごとに Negative から除く語。そのビュー自身の向きは打ち消さない。
+_SIDE_TERMS = re.compile(r"\bfrom\s+(?:the\s+)?side\b|\bside\s+view\b|\bprofile\b", re.IGNORECASE)
+_VIEW_NEGATIVE_EXCLUDED = {
+    "front_three_quarter": re.compile(r"three[\s-]?quarter", re.IGNORECASE),
+    "left_side": _SIDE_TERMS,
+    "right_side": _SIDE_TERMS,
+    "back": re.compile(
+        r"\bfrom\s+behind\b|\b(?:back|rear)\s+view\b|\bfacing\s+away\b", re.IGNORECASE
+    ),
+}
 
 
 class PromptComposer:
@@ -74,13 +105,17 @@ class PromptComposer:
                     parts.append(item)
 
         positive = _dedupe_prompt(", ".join(parts))
-        # 顔アップのビューでは、全身や立ち姿の指定を外す。
-        if view_id == "face_closeup":
-            positive = ", ".join(
-                item
-                for item in positive.split(", ")
-                if not _FULL_BODY_TERMS.search(item)
-            )
+        # ビューと矛盾する句を外す。
+        excluded = _VIEW_EXCLUDED.get(view_id, ())
+        positive = ", ".join(
+            item
+            for item in positive.split(", ")
+            if not any(pattern.search(item) for pattern in excluded)
+        )
+        # CLIP は後ろが切り捨てられるので、向きの指定は一番前に置く。
+        view_prompt = str(request.get("view_prompt") or "").strip()
+        if view_prompt:
+            positive = _dedupe_prompt(f"{view_prompt}, {positive}")
         negative_parts = []
         if fixed_negative:
             negative_parts.append(fixed_negative)
@@ -94,6 +129,15 @@ class PromptComposer:
             identity_lock,
             negative=True,
         )
+        # 正面向けに作った Negative が、このビューの向きを打ち消さないようにする。
+        own_direction = _VIEW_NEGATIVE_EXCLUDED.get(view_id)
+        if own_direction:
+            negative = ", ".join(
+                item for item in negative.split(", ") if not own_direction.search(item)
+            )
+        view_negative = str(request.get("view_negative") or "").strip()
+        if view_negative:
+            negative = _dedupe_prompt(f"{view_negative}, {negative}")
 
         return {
             "positive_prompt": positive,

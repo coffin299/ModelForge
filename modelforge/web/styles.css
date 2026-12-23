@@ -360,7 +360,7 @@ textarea { min-height: 72px; resize: vertical; }
 }
 
 .asset-grid button {
-  aspect-ratio: 1;
+  aspect-ratio: 2 / 3;
   border-radius: 10px;
   border: 2px solid transparent;
   background: #fff;
@@ -372,8 +372,17 @@ textarea { min-height: 72px; resize: vertical; }
 .asset-grid img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
+
+/* 参照の強さは、横幅いっぱいに広げない。 */
+input.reference-scale {
+  width: 140px;
+  flex: 0 0 auto;
+}
+
+/* 縦長の立ち絵を大きく表示する。 */
+#preview { height: 520px; }
 
 .asset-grid .active { border-color: var(--accent); }
 

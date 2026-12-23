@@ -72,6 +72,8 @@ class MultiViewService:
         self,
         session_id: str,
         request: dict[str, Any],
+        require_approval: bool = True,
+        view_id: str | None = None,
     ) -> dict[str, Any]:
         session = self.get_session(session_id)
         # 未承認または却下の結果が残っている間は次方向へ進まない。
@@ -80,12 +82,23 @@ class MultiViewService:
             for item in session["results"]
             if item.get("approved") not in {1, True}
         ]
-        if pending:
+        # 自動の一括生成では承認を待たない。3D 入力には承認した参照だけを使う。
+        if require_approval and pending:
             raise JobError("直前ビューが未承認のため、次の方向を生成できません。")
         done = {item["view_id"] for item in session["results"]}
-        next_view = next((view for view in session["plan"] if view["view_id"] not in done), None)
+        # 方向の指定があれば、生成済みでも作り直す。
+        next_view = next(
+            (
+                view
+                for view in session["plan"]
+                if (view["view_id"] == view_id if view_id else view["view_id"] not in done)
+            ),
+            None,
+        )
         if next_view is None:
-            raise JobError("すべてのビューが生成済みです。")
+            raise JobError(
+                f"不明なビューです: {view_id}" if view_id else "すべてのビューが生成済みです。"
+            )
         approved_refs = [
             item["image_path"]
             for item in session["results"]
@@ -96,16 +109,11 @@ class MultiViewService:
         # セッションのキャラクターを生成へ引き継ぐ。
         if not str(payload.get("character_id") or "").strip() and session.get("character_id"):
             payload["character_id"] = session["character_id"]
-        llm_payload = request.get("llm_payload") or {}
-        views = llm_payload.get("views") if isinstance(llm_payload, dict) else None
-        # Planner 出力があれば、そのビュー専用プロンプトを使う。
-        if isinstance(views, dict):
-            payload["positive_prompt"] = request.get("positive_prompt", "")
-        else:
-            payload["positive_prompt"] = (
-                f"{request.get('positive_prompt', '')}, {next_view['camera_angle']}, "
-                f"{next_view['framing']}"
-            ).strip(", ")
+        # 向きの指定は、切り捨てられないよう Composer が先頭へ入れる。
+        payload["view_prompt"] = next_view.get("view_prompt") or (
+            f"{next_view['camera_angle']}, {next_view['framing']}"
+        )
+        payload["view_negative"] = next_view.get("view_negative", "")
         provider_id = str(
             payload.get("provider_id") or self.generation.config.image.default_provider
         )

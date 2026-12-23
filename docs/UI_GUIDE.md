@@ -56,19 +56,23 @@ This guide describes each ModelForge UI item in Japanese and English.
 | Checkpoint | 画像生成モデルのファイルパスです。一覧から選ぶか直接入力し、選択内容を保存します。名前指定は対応拡張子が必須です。削除済みパスや不正値は空に戻します。ローカル Diffusers は SD 1.5 / SDXL の単一ファイルが必要で、3D モデルは一覧に出しません。 | Image checkpoint file path. Pick from the list or type a path. Name-only values must use a supported suffix. The selection is saved. Missing or invalid saved paths are cleared. Local Diffusers needs a single-file SD 1.5 / SDXL checkpoint; 3D models are not listed. |
 | VAE | VAE のファイルパスです。未指定でも構いません。名前指定は対応拡張子が必須です。保存失敗時は理由を表示します。 | Optional VAE file path. Name-only values must use a supported suffix. Save failures show the reason. |
 | LLMモデル | GGUF のファイルパスです。名前指定は `.gguf` 必須です。選択内容を保存します。外部サーバが無ければ、このアプリが llama-server を起動します。外部サーバは、このファイル名（未指定なら `llm.model_name`）を `/models` で返す場合だけ使います。 | GGUF file path. Name-only values must end with `.gguf`. The selection is saved. If no external server is running, this app starts llama-server. An external server is used only when its `/models` lists this file name (or `llm.model_name` when unset). |
-| 解像度 | 生成画像の幅と高さです。 | Generated image width and height. |
+| 解像度 | 生成画像の幅と高さです。既定は立ち絵向けの 832 × 1216（SDXL）です。SD 1.5 では 512 × 768 を選びます。 | Generated image width and height. Defaults to 832 × 1216 for standing illustrations (SDXL); pick 512 × 768 for SD 1.5. |
 | サンプラー | 画像生成のサンプラーです。 | Image sampler. |
 | ステップ数 | 推論ステップ数です。 | Number of inference steps. |
-| プロンプト強化 / プロンプトを強化 | LLM でプロンプトを拡張します。進行中はプログレスバーを表示します。 | Enhances prompts with the LLM. A progress bar is shown while it runs. |
+| プロンプト強化 / プロンプトを強化 | LLM でプロンプトを拡張します。出力は常に英語で、日本語などで書いた追加の指示と Identity Lock は翻訳します。英語にならない場合はやり直し、それでも失敗するとエラーにします。固定プロンプトは入力のまま付けます。進行中はプログレスバーを表示します。 | Enhances prompts with the LLM. Output is always English; instructions and identity locks written in Japanese or other languages are translated. Non-English output is retried and then reported as an error. Fixed prompts are added as typed. A progress bar is shown while it runs. |
 | Light / Balanced / Creative | 拡張の強さです。 | Enhancement strength. |
 | Danbooru Tags / Natural Language / Hybrid | 最終プロンプトの書き方です。 | Final prompt style. |
-| 追加の指示 | 生成したい内容の説明です。Positive 欄が空のときは、これで生成します。 | Extra instructions for the shot. Used for generation when the positive field is empty. |
+| 追加の指示 | キャラの特徴や生成したい内容の説明です。日本語などでも入力でき、強化すると英語になります。Positive 欄が空のときは、翻訳せずにこのまま生成します。 | Character features and extra instructions, in any language; enhancing turns them into English. When the positive field is empty, this text is used for generation without translation. |
 | 固定プロンプト / 固定ネガティブプロンプト | 強化と生成の両方に毎回付けます。既定は 1 枚の全身立ち絵の指定です。顔アップのビューでは全身と立ち姿の指定を外します。編集した内容は再読み込みで既定に戻ります。 | Added on every enhance and generation. Defaults describe one full-body standing illustration. Full-body and standing terms are dropped for the face close-up view. Edits revert to the defaults after a reload. |
 | ネガティブプロンプトを自動生成 | Negative Prompt を自動で作ります。 | Builds the negative prompt automatically. |
 | ユーザー指定を最優先 | ユーザー入力を Composer で優先します。 | Keeps user-specified text first. |
 | 画像を生成 | ジョブを開始し、完了まで待ちます。進行状況はプログレスバーで表示します。 | Starts a job and waits until it finishes. Progress is shown on a bar. |
 | 生成をキャンセル | 実行中の画像ジョブを止めます。Worker が残っている間は `cancelling` と表示し、止まったときだけ `cancelled` にします。 | Cancels the running image job. While the worker is still running the status stays `cancelling`, and it becomes `cancelled` only after the worker stops. |
-| 複数視点を生成 | 未開始なら新しいセッションを作ります。承認済みなら同じセッションの次方向を生成します。 | Starts a new session, or generates the next view in the same session after approval. |
+| 正面 / 斜め前 / 左側面 / 右側面 / 背面 / 顔アップ | Positive Prompt に向きの指定を先頭で足して、その方向を 1 枚作ります。作り直しにも使えます。 | Generates one image of that direction, putting the direction terms at the start of the positive prompt. Also used to redo a view. |
+| 全部生成 | 6 方向を同じ設定と Seed で続けて作ります。承認は待ちません。「生成をキャンセル」は作成中の 1 枚の後で止まります。 | Generates all six directions with the same settings and seed without waiting for approval. Cancel stops after the current image. |
+| 参照画像に似せる / 強さ | 承認済みの参照画像に似せて生成します。その方向の参照が無ければ正面を使います。正面の参照と参照用モデルが無いときは、プロンプトだけで生成すると表示します。強さを上げるほど似ますが、横や後ろの向きは出にくくなります。ローカル Diffusers だけで使えます。 | Makes images resemble the approved reference images, using the front image when a direction has none. Without a front reference or the reference model, it says that only the prompt is used. Higher strength is closer to the reference but makes side and back views harder. Local Diffusers only. |
+| 参照用モデルを取得 | IP-Adapter（約 3.5 GB、Apache-2.0）だけを選んでダウンロード画面を開きます。同意するまで取得しません。 | Opens the download dialog with only IP-Adapter (about 3.5 GB, Apache-2.0) selected. Nothing is downloaded without consent. |
+| 全方向を参照へ追加 | 複数視点で作った画像（却下を除く）を、各方向の参照画像にします。 | Sets the generated views, except rejected ones, as the reference for each direction. |
 | ビューを承認 | 現在の複数視点結果を承認します。 | Approves the current multi-view result. |
 | 承認して次方向を生成 | 現在のビューを承認し、同じセッションで次方向を生成します。 | Approves the current view and generates the next view in the same session. |
 | ビューを却下 | 現在の複数視点結果を却下し、同じ画像パスの承認済み Reference を外します。 | Rejects the current view and unapproves References that use the same image path. |

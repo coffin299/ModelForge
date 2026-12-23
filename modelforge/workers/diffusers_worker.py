@@ -88,6 +88,13 @@ def generate_image(payload: dict[str, Any]) -> dict[str, Any]:
             raise RuntimeError("指定された VAE ファイルがありません。")
         pipe.vae = AutoencoderKL.from_single_file(str(vae_file), torch_dtype=dtype)
     apply_loras(pipe, settings["loras"])
+    # 参照画像の指定があるときだけ、IP-Adapter を読み込む。
+    extra = load_reference(
+        pipe,
+        payload,
+        settings["reference_scale"],
+        isinstance(pipe, StableDiffusionXLPipeline),
+    )
     pipe = pipe.to(device)
     seed = settings["seed"]
     generator = torch.Generator(device=device).manual_seed(seed)
@@ -99,6 +106,7 @@ def generate_image(payload: dict[str, Any]) -> dict[str, Any]:
         num_inference_steps=settings["steps"],
         guidance_scale=settings["cfg"],
         generator=generator,
+        **extra,
     ).images[0]
     image.save(output_path)
     return {
@@ -128,7 +136,11 @@ def validate_generation_settings(payload: dict[str, Any]) -> dict[str, Any]:
     loras = list(payload.get("lora_stack") or [])
     if len(loras) > _MAX_LORAS:
         raise RuntimeError(f"LoRA は {_MAX_LORAS} 個までです。")
+    reference_scale = float(_number(payload, "reference_scale", 0.5))
+    if not 0 <= reference_scale <= 1:
+        raise RuntimeError("参照画像の強さは 0〜1 にしてください。")
     return {
+        "reference_scale": reference_scale,
         "width": width,
         "height": height,
         "steps": steps,
@@ -136,6 +148,53 @@ def validate_generation_settings(payload: dict[str, Any]) -> dict[str, Any]:
         "seed": int(_number(payload, "seed", 1)),
         "loras": loras,
     }
+
+
+def load_reference(
+    pipe: Any,
+    payload: dict[str, Any],
+    scale: float,
+    is_sdxl: bool,
+) -> dict[str, Any]:
+    """参照画像があれば IP-Adapter を読み込み、生成へ渡す引数を返す。"""
+    references = list(payload.get("reference_images") or [])
+    if not references:
+        return {}
+    reference = Path(str(references[0]))
+    if not reference.is_file():
+        raise RuntimeError(f"参照画像がありません: {reference}")
+    adapter_dir = Path(str(payload.get("ip_adapter_dir") or ""))
+    # Checkpoint の種類に合うアダプタを使う。
+    subfolder, weight = (
+        ("sdxl_models", "ip-adapter-plus_sdxl_vit-h.safetensors")
+        if is_sdxl
+        else ("models", "ip-adapter-plus_sd15.safetensors")
+    )
+    if not (adapter_dir / subfolder / weight).is_file():
+        raise RuntimeError("この Checkpoint 用の IP-Adapter がありません。取得し直してください。")
+    pipe.load_ip_adapter(
+        str(adapter_dir),
+        subfolder=subfolder,
+        weight_name=weight,
+        image_encoder_folder="models/image_encoder",
+        local_files_only=True,
+    )
+    pipe.set_ip_adapter_scale(scale)
+    return {"ip_adapter_image": square_reference(reference)}
+
+
+def square_reference(path: Path) -> Any:
+    """白い余白で正方形にする。縦長の立ち絵の頭と足が切り落とされないようにする。"""
+    from PIL import Image
+
+    with Image.open(path) as source:
+        image = source.convert("RGBA")
+    side = max(image.size)
+    canvas = Image.new("RGBA", (side, side), (255, 255, 255, 255))
+    offset = ((side - image.width) // 2, (side - image.height) // 2)
+    # 透過部分は白の背景を残す。
+    canvas.paste(image, offset, image)
+    return canvas.convert("RGB")
 
 
 def apply_loras(pipe: Any, loras: list[dict[str, Any]]) -> None:

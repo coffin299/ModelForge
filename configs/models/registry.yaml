@@ -96,6 +96,69 @@ models:
         - Hunyuan3D-2mv 単体の必要 RAM は公式未確認
         - テクスチャ生成は別リポジトリの Hunyuan3D-2 Paint 系が必要で、本登録の対象外
 
+  - id: ip-adapter
+    name: IP-Adapter（参照画像に似せて生成）
+    category: image_reference
+    description: >
+      参照画像の見た目に似せて画像を生成するためのアダプタ。
+      SDXL 用と SD 1.5 用のアダプタと、共通の画像エンコーダを取得する（合計 約 3.5 GB）。
+    status: registered
+    enabled: true
+
+    source:
+      provider: huggingface
+      repository: h94/IP-Adapter
+      revision: 018e402774aeeddd60609b4ecdb7e298259dc729
+      url: https://huggingface.co/h94/IP-Adapter
+      github: https://github.com/tencent-ailab/IP-Adapter
+
+    files:
+      - filename: sdxl_models/ip-adapter-plus_sdxl_vit-h.safetensors
+        destination: models/ip-adapter/sdxl_models/ip-adapter-plus_sdxl_vit-h.safetensors
+        size_bytes: 847517512
+        sha256: 3f5062b8400c94b7159665b21ba5c62acdcd7682262743d7f2aefedef00e6581
+        required: true
+      - filename: models/ip-adapter-plus_sd15.safetensors
+        destination: models/ip-adapter/models/ip-adapter-plus_sd15.safetensors
+        size_bytes: 98183288
+        sha256: a1c250be40455cc61a43da1201ec3f1edaea71214865fb47f57927e06cbe4996
+        required: true
+      - filename: models/image_encoder/config.json
+        destination: models/ip-adapter/models/image_encoder/config.json
+        size_bytes: 560
+        sha256: null
+        required: true
+      - filename: models/image_encoder/model.safetensors
+        destination: models/ip-adapter/models/image_encoder/model.safetensors
+        size_bytes: 2528373448
+        sha256: 6ca9667da1ca9e0b0f75e46bb030f7e011f44f86cbfb8d5a36590fcd7507b030
+        required: true
+
+    variants: []
+
+    download:
+      method: huggingface_hub
+      authentication_required: false
+      gated: false
+      resumable: true
+      auto_download: false
+
+    license:
+      identifier: apache-2.0
+      name: Apache License 2.0
+      url: https://www.apache.org/licenses/LICENSE-2.0
+      commercial_use: allowed
+      redistribution: allowed
+      territory_excludes: []
+      notes:
+        - 取得しなくても、プロンプトだけの画像生成は使える
+
+    requirements:
+      vram_gb: null
+      ram_gb: null
+      notes:
+        - 参照画像を使う生成は、使わない生成より VRAM を多く使う
+
   - id: stable-fast-3d
     name: Stable Fast 3D
     category: 3d_generation

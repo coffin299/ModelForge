@@ -31,6 +31,25 @@ _JOBS_LOCK = threading.Lock()
 _JOBS: dict[str, tuple[Future, threading.Event]] = {}
 # キャンセル済みジョブの停止を eject 前に待つ上限。
 _CANCEL_WAIT_SECONDS = 8.0
+# 参照画像の生成に必要な、共通の画像エンコーダとアダプタ（どちらか一方でよい）。
+_ADAPTER_ENCODER = (
+    "models/image_encoder/config.json",
+    "models/image_encoder/model.safetensors",
+)
+_ADAPTER_WEIGHTS = (
+    "sdxl_models/ip-adapter-plus_sdxl_vit-h.safetensors",
+    "models/ip-adapter-plus_sd15.safetensors",
+)
+
+
+def ip_adapter_dir() -> Path | None:
+    """取得済みの IP-Adapter の場所を返す。揃っていなければ None。"""
+    root = load_config().storage.models / "ip-adapter"
+    if not all((root / name).is_file() for name in _ADAPTER_ENCODER):
+        return None
+    if not any((root / name).is_file() for name in _ADAPTER_WEIGHTS):
+        return None
+    return root
 
 
 def running_generate_jobs() -> list[str]:
@@ -131,7 +150,7 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
             "lora": available,
             "vae": available,
             "cancel": True,
-            "reference_images": False,
+            "reference_images": available and ip_adapter_dir() is not None,
         }
 
     async def list_models(self) -> list[dict[str, Any]]:
@@ -143,6 +162,12 @@ class DiffusersWorkerProvider(ImageGenerationProvider):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         payload = dict(request)
         payload["output_path"] = str(output_path)
+        # 参照画像は、利用者が「参照画像に似せる」を指定した生成だけで使う。
+        adapter = ip_adapter_dir() if request.get("use_reference") else None
+        if adapter is None:
+            payload.pop("reference_images", None)
+        else:
+            payload["ip_adapter_dir"] = str(adapter)
         checkpoint = Path(str(request.get("checkpoint") or ""))
         # 3D モデルなどは、Worker の難解なエラーになる前に理由を示して断る。
         if checkpoint.is_file() and lacks_diffusion_weights(checkpoint):

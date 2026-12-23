@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ModelForge</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261223j">
+  <link rel="stylesheet" href="/static/styles.css?v=20261223m">
 </head>
 <body>
   <div class="app">
@@ -115,13 +115,17 @@
                 <p class="muted" id="prefsStatus"></p>
                 <label class="field">解像度
                   <select id="resolution">
-                    <option value="512x512">512 × 512</option>
-                    <option value="768x768">768 × 768</option>
-                    <option value="1024x1024" selected>1024 × 1024</option>
+                    <option value="832x1216" selected>832 × 1216（立ち絵・SDXL）</option>
+                    <option value="896x1152">896 × 1152（縦長・SDXL）</option>
+                    <option value="768x1344">768 × 1344（細長・SDXL）</option>
+                    <option value="1024x1024">1024 × 1024（正方形・SDXL）</option>
+                    <option value="512x768">512 × 768（立ち絵・SD 1.5）</option>
+                    <option value="768x768">768 × 768（正方形）</option>
+                    <option value="512x512">512 × 512（正方形・SD 1.5）</option>
                   </select>
                 </label>
-                <input id="width" type="hidden" value="1024">
-                <input id="height" type="hidden" value="1024">
+                <input id="width" type="hidden" value="832">
+                <input id="height" type="hidden" value="1216">
                 <div class="param-row">
                   <label class="field">サンプラー
                     <select id="sampler">
@@ -170,7 +174,7 @@
                   <option value="custom">custom</option>
                 </select>
                 <label>追加の指示（任意）
-                  <textarea id="userInput" placeholder="参照の雰囲気や構図があれば入力してください"></textarea>
+                  <textarea id="userInput" placeholder="キャラの特徴や構図を入力（日本語可。「プロンプトを強化」で英語になります）"></textarea>
                 </label>
                 <label>固定プロンプト（強化しても消えません）
                   <textarea id="fixedPositive">solo, full body, standing, single character standing illustration, simple white background</textarea>
@@ -182,13 +186,30 @@
                   <label><input id="autoNegative" type="checkbox" checked> ネガティブプロンプトを自動生成</label>
                   <label><input id="userPriority" type="checkbox" checked> ユーザー指定を最優先</label>
                 </div>
+                <div class="row">
+                  <label><input id="useReference" type="checkbox" checked> 参照画像に似せる</label>
+                  <span class="muted">強さ</span>
+                  <input id="referenceScale" class="reference-scale" type="range" min="0" max="1" step="0.05" value="0.5" aria-label="参照画像に似せる強さ">
+                  <span id="referenceScaleValue">0.50</span>
+                  <button class="ghost hidden" id="getReferenceModelBtn">参照用モデルを取得</button>
+                </div>
+                <p class="muted" id="referenceUseStatus"></p>
                 <button class="primary" id="enhanceBtn">プロンプトを強化</button>
                 <textarea id="positive" placeholder="Positive Prompt"></textarea>
                 <textarea id="negative" placeholder="Negative Prompt"></textarea>
                 <div class="row">
                   <button class="primary" id="generateBtn">画像を生成</button>
                   <button class="ghost" id="cancelImageBtn">生成をキャンセル</button>
-                  <button class="ghost" id="multiviewBtn">複数視点を生成</button>
+                </div>
+                <div class="row">
+                  <span class="muted">方向を指定して生成</span>
+                  <button class="ghost view-btn" data-view="front">正面</button>
+                  <button class="ghost view-btn" data-view="front_three_quarter">斜め前</button>
+                  <button class="ghost view-btn" data-view="left_side">左側面</button>
+                  <button class="ghost view-btn" data-view="right_side">右側面</button>
+                  <button class="ghost view-btn" data-view="back">背面</button>
+                  <button class="ghost view-btn" data-view="face_closeup">顔アップ</button>
+                  <button class="primary" id="multiviewBtn">全部生成</button>
                 </div>
                 <div class="progress-block" id="imageProgressBlock">
                   <div class="progress-label" id="imageProgressLabel">待機中</div>
@@ -233,6 +254,7 @@
                   <button class="ghost" id="approveNextViewBtn">承認して次方向を生成</button>
                   <button class="ghost" id="rejectViewBtn">ビューを却下</button>
                   <button class="ghost" id="reopenViewBtn">却下ビューを再生成</button>
+                  <button class="ghost" id="approveAllViewsBtn">全方向を参照へ追加</button>
                   <button class="primary" id="nextBtn">次へ →</button>
                 </div>
               </div>
@@ -400,10 +422,11 @@
             <p>Hunyuan3D-2mv は複数視点、Stable Fast 3D は単一画像の補助です。</p>
             <p>低 VRAM 環境では、使用後にモデルを eject してから次のモデルを読み込みます。</p>
             <p>Eject に失敗した場合は次のモデルを載せず、手動で外せるまで停止します。</p>
-            <p>複数視点は直前の画像を承認してから次方向を生成します。3D 入力には承認済み画像だけを使います。</p>
+            <p>方向ボタンはその向きの 1 枚を、「全部生成」は 6 方向を続けて作ります。3D 入力には承認した画像だけを使います。</p>
+            <p>「参照画像に似せる」を付けると、正面の参照画像（その方向の枠に画像があればそれ）に似せて生成します。参照用モデル（約 3.5 GB）の取得が必要です。</p>
             <p>画像生成の右側にある生成アセットを参照画像の枠へドラッグすると、その方向の承認済み参照になり、3D 生成の入力に入ります。枠の × で外せます（画像は削除しません）。</p>
             <p>生成アセットの「一覧から除外」は表示から隠すだけで、「除外した画像を表示」から戻せます。「画像を削除」は画像ファイルを消し、その画像を使う参照も外します。元に戻せません。</p>
-            <p>承認して次方向を生成すると、同じセッションの次ビューへ進みます。</p>
+            <p>「承認して次方向を生成」は、表示中の画像を承認して、まだ作っていない次の方向を作ります。</p>
             <p>学習は LoRA 管理から開始とキャンセルができます。MODELFORGE_LORA_TRAINER に学習 Worker を指定してください。</p>
             <p>画像モデルと LLM はファイルパスで指定し、選択内容を保存します。外部サーバが無ければ、選択した GGUF で llama-server を起動します。</p>
             <p>ループバック以外で API を公開する場合は MODELFORGE_API_TOKEN が必要です。</p>
@@ -476,6 +499,6 @@
       }
     }
   </script>
-  <script type="module" src="/static/app.js?v=20261223j"></script>
+  <script type="module" src="/static/app.js?v=20261223m"></script>
 </body>
 </html>

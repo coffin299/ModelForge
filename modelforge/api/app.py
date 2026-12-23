@@ -100,6 +100,9 @@ class GenerateRequest(BaseModel):
     eject_after_use: bool | None = None
     init_image: str | None = None
     denoise: float | None = None
+    # キャラクターの承認済み参照に似せて生成する。
+    use_reference: bool = False
+    reference_scale: float = Field(0.5, ge=0, le=1)
 
 
 class CharacterCreateRequest(BaseModel):
@@ -526,11 +529,17 @@ def create_app() -> FastAPI:
                     "identity_lock": locks,
                 }
             )
+            # 生成と複数視点でも同じ英訳を使えるように残す。
+            if body.character_id:
+                characters.save_lock_translations(
+                    body.character_id, payload["identity_lock_en"]
+                )
             composed = PromptComposer().compose(
                 {
                     "llm_payload": payload,
-                    "identity_lock": locks,
-                    "user_input": body.user_input,
+                    # 日本語などの指示と Lock は、翻訳済みの英語版を合成する。
+                    "identity_lock": payload["identity_lock_en"],
+                    "user_input": payload["user_input_en"],
                     "fixed_positive": body.fixed_positive,
                     "fixed_negative": body.fixed_negative,
                     "prompt_format": body.prompt_format,
@@ -802,8 +811,16 @@ def create_app() -> FastAPI:
         return multiview.get_session(session_id)
 
     @app.post("/api/multiview/sessions/{session_id}/generate")
-    async def generate_multiview(session_id: str, body: GenerateRequest):
-        return await multiview.generate_next(session_id, body.model_dump())
+    async def generate_multiview(
+        session_id: str,
+        body: GenerateRequest,
+        auto: bool = False,
+        view: str | None = None,
+    ):
+        # auto は未承認を待たない。view は指定した方向だけを作る。
+        return await multiview.generate_next(
+            session_id, body.model_dump(), require_approval=not auto, view_id=view
+        )
 
     @app.post("/api/multiview/results/{result_id}/approve")
     async def approve_multiview(result_id: str, approved: bool = True):

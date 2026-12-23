@@ -23,7 +23,7 @@
 | モデル管理 | レジストリ、ライセンス確認付きダウンロード、ディレクトリ走査 |
 | 画像生成 | ローカル Diffusers / Forge / ComfyUI / Cloud 土台 |
 | プロンプト | Character Sheet Planner、Prompt Enhancement、Prompt Composer |
-| キャラクター | Identity Lock、Profile、Reference Set、複数視点の順次生成と承認 |
+| キャラクター | Identity Lock、Profile、Reference Set、方向を指定した / 6 方向一括の複数視点生成と承認、参照画像に似せた生成 |
 | LoRA | 登録、Stack、Weight、互換性警告、データセット作成、外部 Worker 学習 |
 | 3D / Blender | Hunyuan3D-2mv、Stable Fast 3D、GLB プレビュー、FBX Export、再取り込み |
 | 実行環境 | GPU 状態確認、低 VRAM 向けの順次ロードと使用後 eject |
@@ -97,6 +97,7 @@ py -3.11 -m modelforge info hunyuan3d-2mv
 - 画像生成はジョブとして開始し、実行中にキャンセルできます
 - Checkpoint / VAE / LLM は一覧選択かパス入力で指定し、次回起動時に復元します
 - 画像は 1 枚の立ち絵として生成します。画面の固定プロンプトは、プロンプトを強化しても消えず、毎回の生成に付きます。LLM が `character sheet` や `model sheet` などを足した場合は取り除きます
+- キャラの特徴は日本語などで書けます。「プロンプトを強化」を実行すると、追加の指示と Identity Lock を英語に翻訳し、出力は常に英語になります。強化せずに生成した場合は翻訳しません
 - ローカル Diffusers の Checkpoint は SD 1.5 / SDXL の単一ファイル（`.safetensors` / `.ckpt`）です。アプリには含まれないため、利用者が用意して `models` に置きます。Stable Fast 3D などの 3D モデルは一覧に出さず、指定しても理由を示して断ります
 - このアプリが起動する llama-server のコンテキスト長は `configs/default.yaml` の `llm.context_size`（既定 16384、0 はモデル最大長）です。大きすぎると VRAM が溢れて生成が極端に遅くなります。応答待ちの上限は `llm.timeout_seconds`（既定 300 秒）です
 - 設定画面でローカル推論エンジンを導入すると、Forge や外部 llama.cpp が無くても Diffusers 画像生成と GGUF の LLM 推論ができます
@@ -107,7 +108,9 @@ py -3.11 -m modelforge info hunyuan3d-2mv
 - `MODELFORGE_DIFFUSERS_PYTHON` で指定した環境は変更しません。`MODELFORGE_LLAMA_SERVER` は `llama-server` という名前の実行ファイルだけを受け付けます
 - llama-server を停止できない、または Diffusers の生成が実行中のときは Eject 成功にせず、次のモデルを載せません
 - Diffusers の入力は幅と高さ 64〜2048（8 の倍数）、steps 1〜150、CFG 0〜30、LoRA 8 個までです
-- 複数視点は承認後に、同じセッションで次方向を生成します
+- 複数視点は、方向ボタン（正面・斜め前・左側面・右側面・背面・顔アップ）で 1 枚ずつ、または「全部生成」でまとめて作ります。向きの指定はプロンプトの先頭に入ります
+- 「参照画像に似せる」は IP-Adapter を使い、正面の参照画像（方向の枠に画像があればそれ）に似せます。ローカル Diffusers と参照用モデル（約 3.5 GB、画面から同意して取得）が必要です。見た目の一致は保証しません
+- 解像度の既定は立ち絵向けの 832 × 1216 です
 - 3D 入力には承認済み画像だけを使います
 - 画像生成画面の右側に生成アセットが並びます。参照画像の枠へドラッグすると、その方向の承認済み参照になり、3D 生成の入力に入ります。同じ方向の以前の参照は承認が外れ、枠の × でも外せます（画像は削除しません）。キャラクター未選択なら名前を入力して作成します
 - 3D キャラクタープレビューは 3D 生成画面にあります

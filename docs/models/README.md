@@ -47,6 +47,27 @@ py -3.11 -m modelforge download hunyuan3d-2mv --accept-license --allow-disabled
 - ダウンロードしたファイルは Git 管理対象外です
 - 推論は独立 Worker 環境で行います。本体の Python 環境へ hy3dgen を入れないでください
 
+## IP-Adapter
+
+- モデル名: IP-Adapter
+- 用途: 参照画像に似せた画像生成（ローカル Diffusers のみ）。取得しなくても、プロンプトだけの生成は使える
+- 公式 Hugging Face: https://huggingface.co/h94/IP-Adapter
+- 公式 GitHub: https://github.com/tencent-ailab/IP-Adapter
+- 保存先:
+  - `models/ip-adapter/sdxl_models/ip-adapter-plus_sdxl_vit-h.safetensors`（SDXL 用）
+  - `models/ip-adapter/models/ip-adapter-plus_sd15.safetensors`（SD 1.5 用）
+  - `models/ip-adapter/models/image_encoder/config.json`
+  - `models/ip-adapter/models/image_encoder/model.safetensors`
+- 容量: 合計 約 3.5 GB
+- 必要環境: 参照画像を使わない生成より VRAM を多く使う。必要量は未確認
+- ライセンス: Apache License 2.0
+  - https://www.apache.org/licenses/LICENSE-2.0
+
+```bat
+py -3.11 -m modelforge info ip-adapter
+py -3.11 -m modelforge download ip-adapter --accept-license
+```
+
 ## Stable Fast 3D
 
 - モデル名: Stable Fast 3D

@@ -17,8 +17,9 @@ from modelforge.image.jobs import JobScheduler
 from modelforge.image.router import ProviderRouter
 from modelforge.lora.service import LoraService
 from modelforge.prompt.composer import PromptComposer
+from modelforge.prompt.enhancer import contains_non_english
 from modelforge.prompt.schema import validate_prompt_payload
-from modelforge.threed.inputs import inspect_image
+from modelforge.threed.inputs import VIEW_FILE_NAMES, inspect_image
 from modelforge.threed.providers.worker import wait_for_workers
 from modelforge.ui_prefs import (
     IMAGE_MODEL_SUFFIXES,
@@ -92,12 +93,26 @@ class GenerationManager:
             list(request.get("lora_stack") or []),
             capabilities,
         )
+        reference_path = None
+        if request.get("use_reference"):
+            # 参照を使えないのに、プロンプトだけで生成して成功にしない。
+            if not capabilities.get("reference_images"):
+                raise ProviderError(
+                    "参照画像に似せる生成は使えません。"
+                    "ローカル Diffusers と参照用モデル（IP-Adapter）が必要です。"
+                )
+            reference_path = self._reference_for_view(
+                str(request.get("character_id") or "").strip(),
+                str(request.get("view_id") or "front"),
+            )
+            request = {**request, "reference_images": [reference_path]}
         identity_lock = {}
         character_id = str(request.get("character_id") or "").strip()
         if character_id:
             # 存在しないキャラクターでは生成しない。
             self.characters.get(character_id)
-            identity_lock = self.characters.get_locks(character_id)
+            # 強化で英訳した Lock があれば、英語版を使う。
+            identity_lock = self.characters.get_english_locks(character_id)
         llm_payload = request.get("llm_payload") or {}
         if llm_payload:
             # 未検証の LLM JSON は Provider へ渡さない。
@@ -123,9 +138,18 @@ class GenerationManager:
                     self.config.image.auto_negative,
                 ),
                 "view_id": request.get("view_id", "front"),
+                # 複数視点だけが指定する、向きのプロンプト。
+                "view_prompt": request.get("view_prompt", ""),
+                "view_negative": request.get("view_negative", ""),
                 "trigger_words": prepared_loras["trigger_words"],
             }
         )
+        # 強化していない日本語などは翻訳されないので、結果の警告で知らせる。
+        if contains_non_english(composed["positive_prompt"]):
+            composed["warnings"].append(
+                "Positive Prompt に英語以外が含まれます。"
+                "「プロンプトを強化」を実行すると英語になります。"
+            )
         job_id = str(request.get("job_id") or new_id("job"))
         if self.db.get_job(job_id) is None:
             self.db.insert_job(job_id, "image", provider_id, request)
@@ -231,6 +255,7 @@ class GenerationManager:
                 "positive_prompt": generate_request["positive_prompt"],
                 "negative_prompt": generate_request["negative_prompt"],
                 "warnings": composed["warnings"] + prepared_loras["warnings"],
+                "reference_image": reference_path if applied else None,
             }
             if result.get("image_path") and result_id:
                 self.db.execute(
@@ -288,6 +313,22 @@ class GenerationManager:
         if cancelled_by_task:
             raise ProviderError("画像生成はキャンセルされました。")
         return result
+
+    def _reference_for_view(self, character_id: str, view_id: str) -> str:
+        """その方向の承認済み参照を返す。無ければ正面の参照を使う。"""
+        approved = [
+            item
+            for item in (
+                self.characters.list_references(character_id) if character_id else []
+            )
+            if item.get("approved")
+        ]
+        # left と left_side のような別名は、同じ方向として扱う。
+        for file_name in (VIEW_FILE_NAMES.get(view_id), VIEW_FILE_NAMES["front"]):
+            for item in approved:
+                if VIEW_FILE_NAMES.get(str(item.get("view_id"))) == file_name:
+                    return str(item["image_path"])
+        raise ProviderError("参照画像がありません。正面の枠に画像を置いてください。")
 
     async def _cleanup_after_generate(
         self,

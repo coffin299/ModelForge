@@ -100,6 +100,41 @@ class CharacterService:
             return {}
         return json.loads(row["locks_json"])
 
+    def save_lock_translations(
+        self, character_id: str, english_locks: dict[str, Any]
+    ) -> None:
+        """強化で得た Lock の英訳を、翻訳元と組にして Profile へ残す。"""
+        row = self.db.query_one(
+            "SELECT profile_json FROM character_profiles WHERE character_id = ?",
+            (character_id,),
+        )
+        # Profile が無いキャラクターには保存しない。
+        if row is None:
+            return
+        profile = json.loads(row["profile_json"])
+        # 翻訳が必要だった項目だけを覚える。
+        profile["lock_translations"] = {
+            key: {"source": value, "english": english_locks[key]}
+            for key, value in self.get_locks(character_id).items()
+            if english_locks.get(key, value) != value
+        }
+        self.db.execute(
+            "UPDATE character_profiles SET profile_json = ?, updated_at = ? "
+            "WHERE character_id = ?",
+            (json.dumps(profile, ensure_ascii=False), utc_now(), character_id),
+        )
+
+    def get_english_locks(self, character_id: str) -> dict[str, Any]:
+        """英訳がある Lock は英語で返す。Lock を書き換えた項目の訳は使わない。"""
+        translations = self.get(character_id).get("lock_translations") or {}
+        locks = self.get_locks(character_id)
+        for key, value in locks.items():
+            saved = translations.get(key) or {}
+            # 翻訳元が今の値と同じ場合だけ置き換える。
+            if saved.get("source") == value:
+                locks[key] = saved["english"]
+        return locks
+
     def add_reference(
         self,
         character_id: str,

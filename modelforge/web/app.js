@@ -7,7 +7,12 @@ const state = {
   result: null,
   sessionId: null,
   mvResultId: null,
-  mvApproved: false,
+  // 生成結果 ID ごとの、複数視点の情報。
+  mvViews: {},
+  mvRunning: false,
+  mvCancel: false,
+  // 現在の複数視点セッションを作ったときのキャラクター。
+  sessionCharacterId: null,
   imageJobId: null,
   trainJobId: null,
   threedJob: null,
@@ -238,6 +243,36 @@ function renderReferences(refs) {
       root.appendChild(referenceCard(slot, findReference(approved, slot.keys)));
     }
   }
+  updateReferenceStatus();
+}
+
+function referenceModelReady() {
+  return (state.setupModels || []).some((model) => model.id === "ip-adapter" && model.ready);
+}
+
+function hasFrontReference() {
+  const refs = (state.character && state.character.reference_images) || [];
+  return Boolean(findReference(refs.filter((item) => item.approved), ["front"]));
+}
+
+function shouldUseReference() {
+  return document.getElementById("useReference").checked
+    && document.getElementById("provider").value === "diffusers"
+    && referenceModelReady()
+    && hasFrontReference();
+}
+
+// 参照画像が生成に使われるかどうかを、押す前に分かるようにする。
+function updateReferenceStatus() {
+  const wanted = document.getElementById("useReference").checked;
+  const diffusers = document.getElementById("provider").value === "diffusers";
+  let text = "参照画像に似せて生成します。";
+  if (!wanted) text = "プロンプトだけで生成します。";
+  else if (!diffusers) text = "参照画像はローカル Diffusers だけで使えます。今はプロンプトだけで生成します。";
+  else if (!referenceModelReady()) text = "参照用モデルが未取得のため、今はプロンプトだけで生成します。";
+  else if (!hasFrontReference()) text = "正面の枠に画像を置くと、その画像に似せて生成します。今はプロンプトだけで生成します。";
+  document.getElementById("referenceUseStatus").textContent = text;
+  document.getElementById("getReferenceModelBtn").classList.toggle("hidden", referenceModelReady());
 }
 
 // 1 方向分の枠。生成アセットのドロップ先になる。
@@ -491,6 +526,9 @@ function showImagePreview(resultId) {
   const preview = document.getElementById("preview");
   preview.classList.remove("hidden");
   preview.src = `/api/image/results/${resultId}/file`;
+  // 承認や却下の対象は、表示している複数視点の画像にする。
+  const view = state.mvViews[resultId];
+  state.mvResultId = view ? view.mvResultId : null;
   // 表示中のアセットを一覧でも示す。
   document.querySelectorAll("#previewStrip button").forEach((node) => {
     node.classList.toggle("active", node.dataset.resultId === resultId);
@@ -644,6 +682,7 @@ async function renderDownloadList() {
   }).join("");
   list.innerHTML = html || "<p>登録モデルはありません。</p>";
   settings.innerHTML = html || "<p>登録モデルはありません。</p>";
+  updateReferenceStatus();
   return setup;
 }
 
@@ -992,9 +1031,25 @@ function imageRequestBody() {
     lora_stack: currentLoraStack(),
     prompt_format: document.getElementById("promptFormat").value,
     eject_after_use: ejectAfterUse(),
+    use_reference: shouldUseReference(),
+    reference_scale: Number(document.getElementById("referenceScale").value),
     ...fixedPrompts(),
   };
 }
+
+document.getElementById("useReference").onchange = updateReferenceStatus;
+document.getElementById("provider").addEventListener("change", updateReferenceStatus);
+document.getElementById("referenceScale").oninput = (event) => {
+  document.getElementById("referenceScaleValue").textContent = Number(event.target.value).toFixed(2);
+};
+document.getElementById("getReferenceModelBtn").onclick = async () => {
+  await renderDownloadList();
+  // 参照用モデルだけを選んだ状態で開く。同意と取得は利用者が操作する。
+  document.querySelectorAll("#downloadList .download-model").forEach((node) => {
+    node.checked = node.value === "ip-adapter";
+  });
+  document.getElementById("downloadModal").classList.add("open");
+};
 
 document.getElementById("generateBtn").onclick = async () => {
   try {
@@ -1029,6 +1084,12 @@ document.getElementById("generateBtn").onclick = async () => {
 };
 
 document.getElementById("cancelImageBtn").onclick = async () => {
+  if (state.mvRunning) {
+    // 生成中の 1 枚は止められないので、次の方向へ進まないようにする。
+    state.mvCancel = true;
+    document.getElementById("progress").textContent = "生成中の 1 枚が終わったら停止します。";
+    return;
+  }
   if (!state.imageJobId) return;
   const job = await api(`/api/image/jobs/${state.imageJobId}/cancel`, { method: "POST" });
   document.getElementById("progress").textContent = JSON.stringify(job, null, 2);
@@ -1042,71 +1103,203 @@ document.getElementById("cancelImageBtn").onclick = async () => {
   );
 };
 
-async function generateCurrentMultiview() {
-  const generated = await api(`/api/multiview/sessions/${state.sessionId}/generate`, {
-    method: "POST",
-    body: JSON.stringify(imageRequestBody()),
-  });
-  // 生成した画像が一覧に出るよう、除外表示は解除する。
-  document.getElementById("showExcluded").checked = false;
-  state.result = generated.generation;
-  state.mvResultId = generated.result_id;
-  state.mvApproved = false;
-  document.getElementById("progress").textContent = generated.view.view_id;
-  setProgress("imageProgressBlock", "imageProgressBar", "imageProgressLabel", 1, generated.view.view_id);
-  await refreshResults();
-  if (generated.generation && generated.generation.result_id) {
-    showImagePreview(generated.generation.result_id);
-  }
+function viewLabel(viewId) {
+  const slot = VIEW_SLOTS.find((item) => item.keys.includes(viewId));
+  return slot ? slot.label : viewId;
 }
 
-document.getElementById("multiviewBtn").onclick = async () => {
-  // 承認済みなら同じセッションの次方向へ進む。
-  if (state.sessionId && state.mvApproved) {
-    await generateCurrentMultiview();
-    return;
+function showMultiviewMessage(text) {
+  document.getElementById("progress").textContent = text;
+}
+
+// 1 方向を生成して一覧へ出す。承認は待たない。
+async function generateCurrentMultiview(body, viewId) {
+  const generated = await api(`/api/multiview/sessions/${state.sessionId}/generate?auto=true&view=${viewId}`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  const result = generated.generation || {};
+  if (result.result_id) {
+    state.mvViews[result.result_id] = {
+      mvResultId: generated.result_id,
+      viewId: generated.view.view_id,
+      imagePath: result.image_path,
+      rejected: false,
+    };
   }
+  // 生成した画像が一覧に出るよう、除外表示は解除する。
+  document.getElementById("showExcluded").checked = false;
+  state.result = result;
+  await refreshResults();
+}
+
+// 向き以外の内容は、強化済みの Positive をそのまま使う。
+function hasPositivePrompt() {
+  if (document.getElementById("positive").value.trim()) return true;
+  showMultiviewMessage("先に「プロンプトを強化」を実行するか、Positive Prompt を入力してください。");
+  return false;
+}
+
+async function createViewSession() {
   const session = await api("/api/multiview/sessions", {
     method: "POST",
     body: JSON.stringify({ character_id: state.characterId }),
   });
   state.sessionId = session.session_id;
-  await generateCurrentMultiview();
+  state.sessionCharacterId = state.characterId;
+}
+
+// pickViews が返した方向を順に作る。
+async function generateViews(pickViews) {
+  if (state.mvRunning) return;
+  state.mvRunning = true;
+  state.mvCancel = false;
+  const buttons = [
+    ...["multiviewBtn", "generateBtn", "approveNextViewBtn", "reopenViewBtn"].map(
+      (id) => document.getElementById(id),
+    ),
+    ...document.querySelectorAll(".view-btn"),
+  ];
+  buttons.forEach((button) => { button.disabled = true; });
+  try {
+    await saveModelPrefs();
+    // 全方向を同じ設定と Seed でそろえるため、開始時の内容を使い回す。
+    const body = imageRequestBody();
+    // キャラクターを選び直したら、その参照を使う新しいセッションにする。
+    if (!state.sessionId || state.sessionCharacterId !== state.characterId) await createViewSession();
+    const session = await api(`/api/multiview/sessions/${state.sessionId}`);
+    const viewIds = pickViews(session);
+    if (!viewIds.length) {
+      showMultiviewMessage("すべてのビューが生成済みです。");
+      return;
+    }
+    let count = 0;
+    for (const viewId of viewIds) {
+      if (state.mvCancel) break;
+      const text = `${viewLabel(viewId)}を生成中（${count + 1}/${viewIds.length}）`;
+      showMultiviewMessage(text);
+      setProgress("imageProgressBlock", "imageProgressBar", "imageProgressLabel", count / viewIds.length, text);
+      await generateCurrentMultiview(body, viewId);
+      count += 1;
+    }
+    const summary = state.mvCancel && count < viewIds.length
+      ? `${count}/${viewIds.length} 枚で停止しました。`
+      : `${count} 枚を生成しました。画像を選んで承認するか、「全方向を参照へ追加」を押してください。`;
+    showMultiviewMessage(summary);
+    setProgress("imageProgressBlock", "imageProgressBar", "imageProgressLabel", count / viewIds.length, summary);
+    await refreshGpuStatus();
+  } catch (error) {
+    showMultiviewMessage(String(error));
+    setProgress("imageProgressBlock", "imageProgressBar", "imageProgressLabel", 0, String(error));
+  } finally {
+    state.mvRunning = false;
+    buttons.forEach((button) => { button.disabled = false; });
+  }
+}
+
+// まだ作っていない方向を、計画の順に返す。
+function remainingViews(session) {
+  const done = new Set(session.results.map((item) => item.view_id));
+  return session.plan.map((view) => view.view_id).filter((viewId) => !done.has(viewId));
+}
+
+document.getElementById("multiviewBtn").onclick = async () => {
+  if (!hasPositivePrompt()) return;
+  // 全部生成は、新しいセッションで全方向を作り直す。
+  state.sessionId = null;
+  state.mvViews = {};
+  state.mvResultId = null;
+  await generateViews(remainingViews);
 };
 
-document.getElementById("approveViewBtn").onclick = async () => {
-  if (!state.mvResultId) return;
-  await api(`/api/multiview/results/${state.mvResultId}/approve?approved=true`, { method: "POST" });
-  state.mvApproved = true;
-  if (state.characterId) await loadCharacter(state.characterId);
-};
+document.querySelectorAll(".view-btn").forEach((button) => {
+  button.onclick = async () => {
+    if (!hasPositivePrompt()) return;
+    await generateViews(() => [button.dataset.view]);
+  };
+});
+
+// 表示中の複数視点の画像を、承認または却下する。
+async function reviewCurrentView(approved) {
+  if (!state.mvResultId) {
+    showMultiviewMessage("複数視点で生成した画像を選んでください。");
+    return false;
+  }
+  try {
+    await api(`/api/multiview/results/${state.mvResultId}/approve?approved=${approved}`, { method: "POST" });
+    const view = Object.values(state.mvViews).find((item) => item.mvResultId === state.mvResultId);
+    if (view) {
+      view.rejected = !approved;
+      showMultiviewMessage(`${viewLabel(view.viewId)}を${approved ? "承認" : "却下"}しました。`);
+    }
+    if (state.characterId) await loadCharacter(state.characterId);
+    // まとめて追加した参照は、却下したら 3D 入力からも外す。
+    const references = (state.character && state.character.reference_images) || [];
+    const used = view && references.some((item) => item.approved && item.image_path === view.imagePath);
+    if (!approved && used) await saveReference(view.imagePath, view.viewId, false);
+    return true;
+  } catch (error) {
+    showMultiviewMessage(String(error));
+    return false;
+  }
+}
+
+document.getElementById("approveViewBtn").onclick = () => reviewCurrentView(true);
 
 document.getElementById("approveNextViewBtn").onclick = async () => {
-  if (!state.mvResultId || !state.sessionId) return;
-  await api(`/api/multiview/results/${state.mvResultId}/approve?approved=true`, { method: "POST" });
-  state.mvApproved = true;
-  if (state.characterId) await loadCharacter(state.characterId);
-  await generateCurrentMultiview();
+  if (await reviewCurrentView(true)) {
+    await generateViews((session) => remainingViews(session).slice(0, 1));
+  }
 };
 
-document.getElementById("rejectViewBtn").onclick = async () => {
-  if (!state.mvResultId) return;
-  await api(`/api/multiview/results/${state.mvResultId}/approve?approved=false`, { method: "POST" });
-  state.mvApproved = false;
-  if (state.characterId) await loadCharacter(state.characterId);
-};
+document.getElementById("rejectViewBtn").onclick = () => reviewCurrentView(false);
 
 document.getElementById("reopenViewBtn").onclick = async () => {
-  if (!state.mvResultId || !state.sessionId) return;
-  await api(`/api/multiview/results/${state.mvResultId}/reopen`, { method: "POST" });
+  if (!state.mvResultId || !state.sessionId) {
+    showMultiviewMessage("却下した画像を選んでください。");
+    return;
+  }
+  const reopenedId = state.mvResultId;
+  try {
+    await api(`/api/multiview/results/${reopenedId}/reopen`, { method: "POST" });
+  } catch (error) {
+    showMultiviewMessage(String(error));
+    return;
+  }
+  // 作り直す方向の記録を外す。元の画像は一覧に残る。
+  let reopenedView = null;
+  for (const [resultId, view] of Object.entries(state.mvViews)) {
+    if (view.mvResultId !== reopenedId) continue;
+    reopenedView = view.viewId;
+    delete state.mvViews[resultId];
+  }
   state.mvResultId = null;
-  state.mvApproved = false;
-  await generateCurrentMultiview();
+  await generateViews((session) => (reopenedView ? [reopenedView] : remainingViews(session).slice(0, 1)));
+};
+
+document.getElementById("approveAllViewsBtn").onclick = async () => {
+  // 同じ方向を作り直した場合は、新しい画像を使う。
+  const latest = new Map();
+  for (const view of Object.values(state.mvViews)) {
+    if (!view.rejected && view.imagePath) latest.set(view.viewId, view);
+  }
+  const views = [...latest.values()];
+  if (!views.length) {
+    showMultiviewMessage("先に方向を指定して生成するか、「全部生成」を実行してください。");
+    return;
+  }
+  // 名前の入力を方向ごとに繰り返さないよう、先にキャラクターを決める。
+  if (!(await ensureCharacter())) return;
+  for (const view of views) {
+    await saveReference(view.imagePath, view.viewId, true);
+  }
 };
 
 document.getElementById("approveBtn").onclick = async () => {
   if (!state.result || !state.result.image_path) return;
-  await saveReference(state.result.image_path, "front", true);
+  // 複数視点の画像はその方向へ、それ以外は正面へ置く。
+  const view = state.mvViews[state.result.result_id];
+  await saveReference(state.result.image_path, view ? view.viewId : "front", true);
 };
 
 document.getElementById("prepare3dBtn").onclick = async () => {
