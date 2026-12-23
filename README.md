@@ -51,18 +51,19 @@ Checkpoint / VAE / LLM はファイルパスで指定し、選択内容を保存
 
 ## セットアップ
 
-Python 3.11 を用意し、依存パッケージを入れます。
+Python 3.11 を用意します。Windows の `start.bat` は `.venv` が無ければ `py -3.11` で作成し、`requirements.txt` を入れます。`.venv/` は Git 管理しません。
+
+手動で入れる場合:
 
 ```bat
 py -3.11 -m pip install -r requirements.txt
 ```
 
-仮想環境を使う場合は各自で作成してください。`.venv/` は Git 管理しません。  
 本体環境へ torch や学習用ライブラリは入れないでください。
 
 ## 起動
 
-Windows では `start.bat` を使えます。中身は英語です。Python 3.11 だけを探し、`.venv` も 3.11 のときだけ使います。仮想環境は自動作成しません。依存パッケージが入っている 3.11 を優先します。
+Windows では `start.bat` を使えます。中身は英語です。Python 3.11 だけを使い、`.venv` が無いときは作成します。`.venv` が 3.11 以外なら作り直します。起動のたびに依存パッケージを確認します。
 
 ```bat
 start.bat

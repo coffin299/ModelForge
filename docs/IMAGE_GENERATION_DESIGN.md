@@ -140,7 +140,7 @@ start.bat
 py -3.11 -m modelforge serve
 ```
 
-`start.bat` と `serve` は Python 3.11 を要求する。`.venv` があればそれが 3.11 のときだけ使い、仮想環境は作成しない。`.venv` が無い場合は `py` ランチャー、PATH、既定のインストール先から 3.11 を探し、依存パッケージが入っている interpreter を優先する。
+`start.bat` と `serve` は Python 3.11 を要求する。`start.bat` は `py -3.11` で `.venv` を用意し、3.11 以外の `.venv` は作り直す。依存パッケージは起動時に `requirements.txt` から入れる。`serve` 自体は仮想環境を作らない。
 
 既定 URL は `http://127.0.0.1:8765`。初期画像生成 Provider は mock。
 

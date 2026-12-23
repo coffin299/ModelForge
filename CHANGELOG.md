@@ -17,7 +17,7 @@
 - 低 VRAM 向けのモデル順次ロードと使用後 eject
 - 初回起動時と設定画面からのモデルダウンロード
 - キャラクター選択、参照画像一覧、GPU 使用率表示
-- Windows 向け `start.bat`。Python 3.11 を要求し、`.venv` があればそこから起動する
+- Windows 向け `start.bat`。Python 3.11 を要求し、`.venv` が無ければ作成して依存パッケージを入れる
 - 複数視点の「承認して次方向を生成」と、LoRA 管理の学習キャンセル
 - 実測できる環境向けの `required_free_mb` 下限
 - 画像 Checkpoint / VAE と LLM GGUF のパス指定と選択保存
@@ -58,3 +58,4 @@
 - エンハンス用 LLM の System Prompt を Character Sheet Planner に更新
 - UI を明るい配色とサイドバー構成へ更新
 - 画像生成画面の横スクロールを抑え、GPU 状況をサイドバー下部に固定
+- `start.bat` を Python 3.11 の `.venv` 作成と依存インストール付き起動へ更新

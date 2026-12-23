@@ -1,168 +1,126 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
+chcp 65001 >nul
+title ModelForge Launcher
 
 rem ModelForge startup script.
 rem Required Python: 3.11.x only.
-rem If .venv exists, that interpreter must also be Python 3.11.
-rem Otherwise search for an installed Python 3.11 and prefer one that already has dependencies.
+rem Creates .venv with py -3.11 when missing, then installs requirements.
 
-cd /d "%~dp0"
-
-set "REQUIRED_MAJOR=3"
-set "REQUIRED_MINOR=11"
+set "VENV_DIR=.venv"
+set "PYTHON_CMD=py -3.11"
 set "HOST=127.0.0.1"
 set "PORT=8765"
-set "PYTHON_EXE="
-set "PYTHON_SOURCE="
-set "FALLBACK_EXE="
-set "FALLBACK_SOURCE="
+cd /d "%~dp0"
 
-echo ModelForge
-echo Required Python: %REQUIRED_MAJOR%.%REQUIRED_MINOR%
+echo ================================
+echo ModelForge Launcher
+echo ================================
+echo [INFO] Python 3.11
 echo.
 
-if exist "%~dp0.venv\Scripts\python.exe" (
-    set "PYTHON_EXE=%~dp0.venv\Scripts\python.exe"
-    set "PYTHON_SOURCE=.venv"
-    echo Using virtual environment: .venv
-) else (
-    echo No .venv found. Looking for Python %REQUIRED_MAJOR%.%REQUIRED_MINOR%.
-    rem Ask the Python launcher for 3.11 first.
-    call :try_py 3.11
-    rem Then scan registered interpreters, PATH, and common install folders.
-    call :scan_py_list
-    call :scan_where python
-    call :scan_where python3
-    call :scan_common_dirs
-    if defined PYTHON_EXE (
-        rem A Python 3.11 interpreter with dependencies was found.
-    ) else if defined FALLBACK_EXE (
-        rem Keep the first Python 3.11 so the package error can name it.
-        set "PYTHON_EXE=!FALLBACK_EXE!"
-        set "PYTHON_SOURCE=!FALLBACK_SOURCE!"
+echo [INFO] Checking for Python 3.11 interpreter...
+%PYTHON_CMD% --version >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] Python 3.11 could not be found.
+    echo [ERROR] Install Python 3.11 and ensure `py -3.11` works.
+    echo [ERROR] Do not use Python 3.12+ as the project default.
+    pause
+    exit /b 1
+)
+set "PY311_VERSION=Unknown"
+for /f "tokens=2 delims= " %%A in ('%PYTHON_CMD% --version 2^>nul') do set "PY311_VERSION=%%A"
+echo [INFO] Detected Python !PY311_VERSION!
+
+rem Recreate venv automatically if it is not Python 3.11.
+if exist "%VENV_DIR%\Scripts\python.exe" (
+    set "EXISTING_PY_VERSION="
+    for /f "tokens=2 delims= " %%A in ('"%VENV_DIR%\Scripts\python.exe" --version 2^>nul') do set "EXISTING_PY_VERSION=%%A"
+    if defined EXISTING_PY_VERSION (
+        echo [INFO] Existing venv Python: !EXISTING_PY_VERSION!
+        echo !EXISTING_PY_VERSION! | find "3.11." >nul
+        if errorlevel 1 (
+            echo [WARN] .venv is not Python 3.11.x. Recreating...
+            rmdir /s /q "%VENV_DIR%"
+            if exist "%VENV_DIR%" (
+                echo [ERROR] Failed to remove old .venv. Close other programs using it and retry.
+                pause
+                exit /b 1
+            )
+            echo [SUCCESS] Old virtual environment removed.
+        )
     )
 )
 
-if not defined PYTHON_EXE (
-    echo ERROR: Python %REQUIRED_MAJOR%.%REQUIRED_MINOR% was not found.
-    echo Install Python 3.11, or create .venv with that version.
-    echo Example:
-    echo   py -3.11 -m venv .venv
-    echo   .venv\Scripts\python.exe -m pip install -r requirements.txt
-    pause
-    exit /b 1
+if not exist "%VENV_DIR%\Scripts\python.exe" (
+    echo [INFO] Creating virtual environment in '%VENV_DIR%' folder...
+    %PYTHON_CMD% -m venv "%VENV_DIR%"
+    if errorlevel 1 (
+        echo [ERROR] Failed to create virtual environment.
+        echo [ERROR] Please check if Python 3.11 is installed correctly.
+        pause
+        exit /b 1
+    )
+    echo [SUCCESS] Virtual environment created successfully.
+    echo.
+) else (
+    echo [INFO] Virtual environment already exists.
+    echo.
 )
 
-"%PYTHON_EXE%" -c "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 11) else 1)"
+echo [INFO] Activating virtual environment...
+call "%VENV_DIR%\Scripts\activate.bat"
 if errorlevel 1 (
-    echo ERROR: This launcher requires Python %REQUIRED_MAJOR%.%REQUIRED_MINOR%.
-    "%PYTHON_EXE%" -c "import sys; print('Detected:', sys.version)"
-    echo Interpreter: %PYTHON_EXE%
+    echo [ERROR] Failed to activate virtual environment.
     pause
     exit /b 1
 )
-
-"%PYTHON_EXE%" -c "import fastapi, uvicorn, yaml, requests" >nul 2>&1
-if errorlevel 1 (
-    echo ERROR: Required packages are missing in:
-    echo   %PYTHON_EXE%
-    echo Install them with:
-    echo   "%PYTHON_EXE%" -m pip install -r requirements.txt
-    pause
-    exit /b 1
-)
-
-echo Interpreter: %PYTHON_EXE%
-echo|set /p="Python version: "
-"%PYTHON_EXE%" -c "import sys; print(sys.version.split()[0])"
-echo Source: %PYTHON_SOURCE%
-echo URL: http://%HOST%:%PORT%
+echo [SUCCESS] Virtual environment activated.
 echo.
 
-"%PYTHON_EXE%" -m modelforge serve --host %HOST% --port %PORT% %*
-set "EXIT_CODE=%ERRORLEVEL%"
-if not "%EXIT_CODE%"=="0" (
-    echo.
-    echo ERROR: ModelForge exited with code %EXIT_CODE%.
+set "ACTIVE_PY_VERSION="
+for /f "tokens=2 delims= " %%A in ('python --version 2^>nul') do set "ACTIVE_PY_VERSION=%%A"
+if not defined ACTIVE_PY_VERSION (
+    echo [ERROR] Unable to determine Python version inside virtual environment.
     pause
+    exit /b 1
 )
-exit /b %EXIT_CODE%
+echo [INFO] Virtual environment Python version: !ACTIVE_PY_VERSION!
+echo !ACTIVE_PY_VERSION! | find "3.11." >nul
+if errorlevel 1 (
+    echo [ERROR] Virtual environment is not using Python 3.11.x.
+    echo [ERROR] Delete the '.venv' folder and re-run this script.
+    pause
+    exit /b 1
+)
 
-:try_py
-rem Ask the Python launcher for 3.11 and test that executable.
-if defined PYTHON_EXE goto :eof
-py -%1 -c "import sys" >nul 2>&1
-if errorlevel 1 goto :eof
-for /f "delims=" %%I in ('py -%1 -c "import sys; print(sys.executable)"') do (
-    call :consider "%%I" "py -%1"
+echo [INFO] Upgrading pip...
+python -m pip install --upgrade pip
+if errorlevel 1 (
+    echo [WARN] pip upgrade failed. Continuing with existing pip.
 )
-goto :eof
 
-:scan_py_list
-rem Parse "py -0p" so 3.11 is not skipped when it is not the default python.
-if defined PYTHON_EXE goto :eof
-where py >nul 2>&1
-if errorlevel 1 goto :eof
-for /f "tokens=*" %%L in ('py -0p 2^>nul') do (
-    set "PY_LINE=%%L"
-    call :consider_py_line
+echo [INFO] Installing dependencies from requirements.txt ...
+pip install -r requirements.txt
+if errorlevel 1 (
+    echo [ERROR] Failed to install packages.
+    pause
+    exit /b 1
 )
-goto :eof
+echo [SUCCESS] All dependencies installed successfully.
+echo.
 
-:consider_py_line
-rem Take the path from the drive letter so the default "*" marker is not globbed.
-set "PY_REST=!PY_LINE!"
-set "PY_PATH="
-:find_py_drive
-if not defined PY_REST goto :eof
-if "!PY_REST:~1,2!"==":\" (
-    set "PY_PATH=!PY_REST!"
-    goto :trim_py_path
-)
-set "PY_REST=!PY_REST:~1!"
-goto :find_py_drive
-:trim_py_path
-if not defined PY_PATH goto :eof
-if "!PY_PATH:~-1!"==" " (
-    set "PY_PATH=!PY_PATH:~0,-1!"
-    goto :trim_py_path
-)
-if /I not "!PY_PATH:~-10!"=="python.exe" goto :eof
-call :consider "!PY_PATH!" "py -0p"
-goto :eof
+echo ================================
+echo Starting ModelForge...
+echo ================================
+echo [INFO] URL: http://%HOST%:%PORT%
+echo.
+python -m modelforge serve --host %HOST% --port %PORT% %*
+set "EXIT_CODE=!errorlevel!"
 
-:scan_where
-rem Check every PATH match and keep only Python 3.11.
-if defined PYTHON_EXE goto :eof
-for /f "delims=" %%P in ('where %1 2^>nul') do (
-    call :consider "%%P" "%1"
-)
-goto :eof
-
-:scan_common_dirs
-rem Cover per-user, system, and Python install manager locations for 3.11.
-if defined PYTHON_EXE goto :eof
-for /d %%D in ("%LocalAppData%\Programs\Python\Python311*") do call :consider "%%D\python.exe" "install dir"
-for /d %%D in ("%ProgramFiles%\Python311*") do call :consider "%%D\python.exe" "install dir"
-for /d %%D in ("%ProgramFiles%\Python\Python311*") do call :consider "%%D\python.exe" "install dir"
-for /d %%D in ("C:\Python311*") do call :consider "%%D\python.exe" "install dir"
-for /d %%D in ("%LocalAppData%\Python\pythoncore-3.11*") do call :consider "%%D\python.exe" "install dir"
-goto :eof
-
-:consider
-rem Keep the first Python 3.11 as fallback, and stop at the first 3.11 with dependencies.
-if defined PYTHON_EXE goto :eof
-if not exist "%~1" goto :eof
-echo "%~1" | find /I "\WindowsApps\" >nul
-if not errorlevel 1 goto :eof
-"%~1" -c "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 11) else 1)" >nul 2>&1
-if errorlevel 1 goto :eof
-if not defined FALLBACK_EXE (
-    set "FALLBACK_EXE=%~1"
-    set "FALLBACK_SOURCE=%~2"
-)
-"%~1" -c "import fastapi, uvicorn, yaml, requests" >nul 2>&1
-if errorlevel 1 goto :eof
-set "PYTHON_EXE=%~1"
-set "PYTHON_SOURCE=%~2"
-goto :eof
+echo.
+echo ================================
+echo ModelForge has stopped.
+echo ================================
+pause
+exit /b !EXIT_CODE!
